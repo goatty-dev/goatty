@@ -140,7 +140,7 @@ class TerminalView(context: Context) : View(context) {
             old.ligatures != next.ligatures || old.padding != next.padding || old.minColumns != next.minColumns
         fonts = faces
         if (grid) measureText()
-        if (first || old.composing != next.composing) {
+        if (first || old.composing != next.composing || old.incognito != next.incognito) {
             shadow.holdComposing = next.composing
             ime.restartInput(this)
         }
@@ -610,6 +610,17 @@ class TerminalView(context: Context) : View(context) {
         press(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
     }
 
+    /** A paste like any other, with the same questions. */
+    internal fun imePaste(text: String) {
+        if (!reachable()) return
+        host?.onPaste(text)
+        // The keyboard app believes the text is in its field.
+        post {
+            shadow.reset()
+            ime.restartInput(this)
+        }
+    }
+
     /** Key events from the keyboard app. */
     internal fun imeKey(e: KeyEvent) {
         if (e.action == KeyEvent.ACTION_DOWN && e.keyCode == KeyEvent.KEYCODE_DEL && e.metaState and KeyEvent.META_CTRL_ON == 0 && shadow.length > 0) {
@@ -682,7 +693,7 @@ class TerminalView(context: Context) : View(context) {
     override fun onCheckIsTextEditor() = true
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
-        TerminalConnection.describe(outAttrs, options.composing)
+        TerminalConnection.describe(outAttrs, options.composing, options.incognito)
         shadow.reset()
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0

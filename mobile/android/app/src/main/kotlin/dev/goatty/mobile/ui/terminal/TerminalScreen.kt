@@ -396,6 +396,7 @@ private fun options(s: Settings, term: TerminalState, accent: Int) = TerminalOpt
     padding = s.padding,
     cursorBlink = s.cursorBlink,
     composing = s.inputMode == InputMode.COMPOSING,
+    incognito = s.incognitoKeyboard,
     pinchZoom = s.pinchZoom,
     swipe = s.swipeSessions || s.swipePanes,
     minColumns = s.minColumns.toInt(),

@@ -272,7 +272,17 @@ After that it's in the host list (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>)
 
 On the same Wi-Fi this works without anything else. To connect **from anywhere**, have Tailscale on both devices. A computer you'd rather reach over SSH has a code too: `goatty ssh-code --qr`.
 
-The app is young and not in the app stores yet. You can [build it yourself](mobile/docs/development.md), or [put it on an iPhone or iPad](mobile/docs/ios-testing.md).
+The app is young and not in the app stores yet:
+
+- **Android 10 or newer**: get it with [Obtainium](https://github.com/ImranR98/Obtainium), which installs apps from their GitHub releases and keeps them up to date.
+  1. In Obtainium, tap **Add App** and enter `https://github.com/goatty-dev/goatty`.
+  2. Turn on **Include prereleases**: for now the app only comes with release candidates.
+  3. Tap **Add**, then **Install**.
+
+  Or download the `.apk` from the [releases](https://github.com/goatty-dev/goatty/releases) and open it on the phone. It then doesn't update by itself.
+- **iPhone and iPad** (iOS 17 or newer): [install it with your own Apple ID](mobile/docs/ios-testing.md).
+
+You can also [build it yourself](mobile/docs/development.md).
 
 ### ⚙️ A GUI for every setting
 

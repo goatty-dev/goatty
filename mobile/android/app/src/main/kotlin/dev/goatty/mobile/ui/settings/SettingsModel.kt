@@ -162,6 +162,10 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                         ),
                         "input mode ime autocorrect swipe", get = { it.inputMode },
                     ) { copy(inputMode = it) },
+                    Toggle(
+                        "Incognito keyboard", "Learns nothing, hides Gboard's clipboard", "private gboard clipboard history paste learn password",
+                        { it.incognitoKeyboard },
+                    ) { copy(incognitoKeyboard = it) },
                     Pick(
                         "Show typed text early",
                         listOf(

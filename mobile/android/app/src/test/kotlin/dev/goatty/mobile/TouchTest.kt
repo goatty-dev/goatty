@@ -43,6 +43,7 @@ class TouchTest {
         override fun onSwiped(velocity: Float?) { all += if (velocity == null) "given up" else "let go" }
         override fun onStatus(status: TerminalStatus) { this.status = status }
         override fun onRefused() { all += "refused" }
+        override fun onPaste(text: String) { all += "paste $text" }
         override fun onTouched() {}
         override fun modifierHeld() = false
         override fun takeCtrl() = false

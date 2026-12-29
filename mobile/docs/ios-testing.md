@@ -27,7 +27,7 @@ In Xcode, pick the target **Goatty**, then **Signing & Capabilities**, choose yo
 
 ## What to try
 
-**Look around first** on the start screen opens a demo that needs no computer. For your own computer, tap **Scan a code** or **Add a host**.
+Tap **Scan a code** or **Add a host** on the start screen and connect to your own computer.
 
 Nobody has held this app on a real device yet, so these are the parts to look at first:
 

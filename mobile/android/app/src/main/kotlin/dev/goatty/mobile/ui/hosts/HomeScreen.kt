@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.goatty.mobile.BuildConfig
 import dev.goatty.mobile.R
 import dev.goatty.mobile.core.AgentCard
 import dev.goatty.mobile.core.HostView
@@ -84,12 +85,12 @@ class HomeActions(
     val host: (HostView) -> Unit = {},
     val add: () -> Unit = {},
     val scan: () -> Unit = {},
-    val lookAround: () -> Unit = {},
+    val lookAround: (() -> Unit)? = null,
     val search: () -> Unit = {},
     val notices: () -> Unit = {},
 )
 
-/** The host that lives inside the app. */
+/** The host that lives inside the app, to test without a computer. Only debug builds offer it. */
 const val DEMO = "demo"
 
 /** Signing in there needs no question, as far as the app knows. */
@@ -128,7 +129,7 @@ fun HomeScreen(state: AppState) {
             host = { state.go(Screen.Host(it.host.id)) },
             add = { state.go(Screen.AddHost) },
             scan = { state.go(Screen.Scan) },
-            lookAround = state::lookAround,
+            lookAround = if (BuildConfig.DEBUG) state::lookAround else null,
             search = { state.finder = Finder.EVERYTHING },
             notices = { state.go(Screen.Notices) },
         ),
@@ -282,7 +283,7 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
 private fun Told(text: String) = Text(text, color = goatty.muted.c, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
 
 @Composable
-fun Welcome(onScan: () -> Unit, onAdd: () -> Unit, onLookAround: () -> Unit = {}) {
+fun Welcome(onScan: () -> Unit, onAdd: () -> Unit, onLookAround: (() -> Unit)? = null) {
     // On its side a phone has no height to spare, and the buttons are what matters.
     val low = LocalWindow.current.low
     Column(Modifier.fillMaxWidth().padding(vertical = if (low) 12.dp else 48.dp, horizontal = 12.dp), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
@@ -299,11 +300,11 @@ fun Welcome(onScan: () -> Unit, onAdd: () -> Unit, onLookAround: () -> Unit = {}
         if (low) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             PrimaryButton("Scan a code", R.drawable.ic_scan_qr_code, Modifier.weight(1f), onClick = onScan)
             QuietButton("Add a host", R.drawable.ic_plus, Modifier.weight(1f), onClick = onAdd)
-            QuietButton("Look around first", R.drawable.ic_play, Modifier.weight(1f), onClick = onLookAround)
+            if (onLookAround != null) QuietButton("Look around first", R.drawable.ic_play, Modifier.weight(1f), onClick = onLookAround)
         } else {
             PrimaryButton("Scan a code", R.drawable.ic_scan_qr_code, Modifier.fillMaxWidth(), onClick = onScan)
             QuietButton("Add a host", R.drawable.ic_plus, Modifier.fillMaxWidth(), onClick = onAdd)
-            QuietButton("Look around first", R.drawable.ic_play, Modifier.fillMaxWidth(), onClick = onLookAround)
+            if (onLookAround != null) QuietButton("Look around first", R.drawable.ic_play, Modifier.fillMaxWidth(), onClick = onLookAround)
         }
     }
 }

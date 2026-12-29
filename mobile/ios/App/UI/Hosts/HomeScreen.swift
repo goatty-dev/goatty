@@ -15,7 +15,7 @@ struct HomeActions {
     var host: (HostView) -> Void = { _ in }
     var add: () -> Void = {}
     var scan: () -> Void = {}
-    var lookAround: () -> Void = {}
+    var lookAround: (() -> Void)?
     var search: () -> Void = {}
     var notices: () -> Void = {}
 }
@@ -77,7 +77,9 @@ struct HomeScreen: View {
         act.host = { state.go(.host($0.host.id)) }
         act.add = { state.go(.addHost) }
         act.scan = { state.go(.scan) }
+        #if DEBUG
         act.lookAround = { state.lookAround() }
+        #endif
         act.search = { state.finder = .everything }
         act.notices = { state.go(.notices) }
         return act
@@ -333,7 +335,7 @@ private struct Told: View {
 struct Welcome: View {
     let onScan: () -> Void
     let onAdd: () -> Void
-    var onLookAround: () -> Void = {}
+    var onLookAround: (() -> Void)?
     @Environment(\.window) private var window
 
     var body: some View {
@@ -360,6 +362,6 @@ struct Welcome: View {
     @ViewBuilder private var buttons: some View {
         PrimaryButton("Scan a code", .scanQrCode, wide: true, action: onScan)
         QuietButton("Add a host", .plus, wide: true, action: onAdd)
-        QuietButton("Look around first", .play, wide: true, action: onLookAround)
+        if let onLookAround { QuietButton("Look around first", .play, wide: true, action: onLookAround) }
     }
 }
