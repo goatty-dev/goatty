@@ -77,6 +77,19 @@ bench-vt:
 bench-net *args:
     cargo run --release -p goatty-daemon --example netbench -- {{args}}
 
+# Install what the website needs and serve it on http://localhost:4815 while you edit it.
+[working-directory: 'website']
+website-dev:
+    bun install --frozen-lockfile
+    bun run dev
+
+# What CI checks for the website.
+[unix]
+[working-directory: 'website']
+website-check:
+    bun install --frozen-lockfile
+    bun run ci:check
+
 # Install the GPUI system libraries on Debian/Ubuntu (not needed inside the nix shell).
 [linux]
 deps:

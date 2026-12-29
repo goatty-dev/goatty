@@ -12,7 +12,7 @@
 # installs goatty.app from the release's .zip into /Applications (or
 # ~/Applications when that isn't writable) and links goatty and goattyd into
 # ~/.local/bin. Running it again upgrades. The website's /install.sh redirects to this file on main
-# (goatty-website public/_redirects), so keep it working for every published
+# (website/public/_redirects), so keep it working for every published
 # release. scripts/get-goatty.ps1 is the Windows counterpart.
 #
 # Everything runs from main() at the end, so a download cut short runs nothing.
