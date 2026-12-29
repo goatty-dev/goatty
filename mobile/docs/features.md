@@ -661,6 +661,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M7** `GetHostSettings`, `SetHostSettings`, `ListGenerations`, `Rollback`, `ReloadShells`
 - [x] **M7** `Plugin`, `Shell`
 - [x] **M7** `Shared`
+- [x] **M5** `SetStreamMode`, `SetStreamPolicy`, `InputV2`, `AttachResume`, `StateAck`, `EvictConnection`, `WatchSessions`
 - `SendInput`, `Shutdown` Used by the command line tool. Not used by the app
 - `RetiredSaveLayout`, `RetiredClaimLayout`, `RetiredListLayouts`, `RetiredClaimLayoutId`, `RetiredReleaseLayout` Retired. Never sent
 
@@ -677,6 +678,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
 - [x] **M7** `Plugin`, `Shell`
 - [x] **M7** `Shared`
+- [x] **M5** `ConnectionToken`, `StreamPolicy`, `InputAck`, `ScreenPatch`, `Resumed`, `TermEvent`, `SessionsChanged`
 - `RetiredLayout`, `RetiredLayouts` Retired. Ignored
 
 ## 14. Desktop only

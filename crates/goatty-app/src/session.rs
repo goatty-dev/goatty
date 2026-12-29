@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use goatty_client::{AttachRequest, Connection, History, PaneEvent, PaneSink, TopLineCause};
+use goatty_client::{
+    AttachRequest, Connection, History, InputFlags, PaneEvent, PaneSink, ScreenPatchData, StreamMode, TermEventKind, TopLineCause,
+};
 use goatty_config::LocalEcho;
 use goatty_proto::WinSize;
 use goatty_shell::HostService;
@@ -460,6 +462,26 @@ impl PaneSink for Sink {
         // Redraw, which also asks for more if the viewport is still near a gap.
         s.waker.wake();
     }
+
+    fn term_event(&self, event: TermEventKind) {
+        if let Some(s) = self.0.upgrade() {
+            s.handle_term_event(event);
+        }
+    }
+
+    fn screen_patch(&self, patch: ScreenPatchData) {
+        if let Some(s) = self.0.upgrade() {
+            s.apply_screen_patch(patch);
+        }
+    }
+
+    fn input_ack(&self, ack_seq: u64) {
+        if let Some(s) = self.0.upgrade()
+            && s.predictor.lock().on_input_ack(&s.terminal, ack_seq, Instant::now())
+        {
+            s.waker.wake();
+        }
+    }
 }
 
 impl Session {
@@ -573,7 +595,7 @@ impl Session {
         std::thread::Builder::new().name("pty-replies".into()).spawn(move || {
             while let Ok(bytes) = chans.replies.recv() {
                 let Some(s) = weak.upgrade() else { break };
-                s.write_raw(&bytes);
+                let _ = s.write_raw_v2(&bytes, InputFlags::NONE, None);
             }
         })?;
         let s2 = s.clone();
@@ -811,26 +833,134 @@ impl Session {
         self.bytes_in.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         let redraw = self.terminal.feed(bytes);
         self.predictor.lock().output(&self.terminal, Instant::now());
+        // On slow remote links (RTT >= 60 ms or constrained adaptive window),
+        // automatically upgrade v21 remote panes to `StateSync` + streaming zstd
+        // while keeping direct (Local/WSL) and fast-LAN panes in lossless `Raw`.
+        if let Backend::Daemon { conn, id, .. } = &self.backend
+            && !conn.endpoint().is_direct()
+            && conn.supports_low_net()
+            && (conn.rtt().is_some_and(|r| r >= Duration::from_millis(60)) || conn.flow_window() <= (128 << 10))
+        {
+            conn.set_stream_policy(goatty_client::CompressionMode::Stream { window_log: goatty_proto::STREAM_ZSTD_WINDOW_LOG }, false);
+            conn.set_stream_mode(id.load(Ordering::Relaxed), StreamMode::StateSync);
+        }
         if redraw {
             self.waker.wake();
         }
     }
 
+    fn apply_screen_patch(&self, wire: ScreenPatchData) {
+        use goatty_proto::SemanticPromptKind;
+        use goatty_term::patch::{CursorPatch, RowMark, RowPatch, ScreenPatch};
+        let est_bytes: usize = wire.dirty_rows.iter().map(|r| r.vt.len()).sum::<usize>() + wire.extra_vt.len();
+        self.bytes_in.fetch_add(est_bytes as u64, Ordering::Relaxed);
+        let patch = ScreenPatch {
+            epoch: wire.epoch,
+            base_generation: wire.base_generation,
+            generation: wire.generation,
+            cols: wire.cols,
+            rows: wire.rows,
+            alt_screen: wire.alt_screen,
+            top_line: wire.top_line,
+            scroll_up: wire.scroll_up,
+            dirty_rows: wire
+                .dirty_rows
+                .into_iter()
+                .map(|r| RowPatch {
+                    row: r.row,
+                    wrap: r.wrap,
+                    mark: match r.mark {
+                        SemanticPromptKind::None => RowMark::None,
+                        SemanticPromptKind::Prompt => RowMark::Prompt,
+                        SemanticPromptKind::Input => RowMark::Input,
+                        SemanticPromptKind::Output => RowMark::Output,
+                    },
+                    vt: r.vt,
+                })
+                .collect(),
+            cursor: CursorPatch {
+                row: wire.cursor.row,
+                col: wire.cursor.col,
+                visible: wire.cursor.visible,
+                shape: wire.cursor.shape,
+                blinking: wire.cursor.blinking,
+            },
+            mode_bits: wire.mode_bits,
+            kitty_flags: wire.kitty_flags,
+            primary_kitty_flags: wire.primary_kitty_flags,
+            title: wire.title,
+            extra_vt: wire.extra_vt,
+        };
+        let redraw = self.terminal.apply_screen_patch(&patch);
+        self.predictor.lock().output(&self.terminal, Instant::now());
+        if redraw {
+            self.waker.wake();
+        }
+    }
+
+    fn handle_term_event(&self, event: TermEventKind) {
+        let push_ui = |ev: UiEvent| {
+            let mut log = self.ui_log.lock();
+            match &ev {
+                UiEvent::Title(t) => log.title = Some(t.clone()),
+                UiEvent::ResetTitle => log.title = None,
+                _ => {}
+            }
+            let next = log.next;
+            log.events.push_back((next, ev));
+            log.next = next + 1;
+            if log.events.len() > UI_LOG {
+                log.events.pop_front();
+            }
+        };
+        match event {
+            TermEventKind::Bell => push_ui(UiEvent::Bell),
+            TermEventKind::Title(t) => push_ui(if t.is_empty() { UiEvent::ResetTitle } else { UiEvent::Title(t) }),
+            TermEventKind::Notification { title, body } => push_ui(UiEvent::Notification { title, body }),
+            TermEventKind::CommandFinished { exit_code } => push_ui(UiEvent::CommandFinished { exit: exit_code }),
+            TermEventKind::CommandLine { line } => push_ui(UiEvent::CommandLine(line)),
+            TermEventKind::ClipboardStore { clipboard, data } => {
+                push_ui(UiEvent::ClipboardStore {
+                    primary: clipboard == b'p' || clipboard == b's',
+                    text: String::from_utf8_lossy(&data).into_owned(),
+                });
+            }
+            TermEventKind::StatusVt(vt) => {
+                self.terminal.feed(vt.as_bytes());
+            }
+        }
+        self.waker.wake();
+    }
+
     /// Input from the user (keys, pastes, mouse reports). The client the
     /// user types into sizes the session (#361).
     pub fn write(&self, bytes: &[u8]) {
-        self.claim_size();
-        self.predict(bytes);
-        self.write_raw(bytes);
+        self.write_v2(bytes, InputFlags::NONE, None);
     }
 
-    fn write_raw(&self, bytes: &[u8]) {
+    /// v21 input with repeat/release/urgent flags and optional Kitty/Win32
+    /// `key_id`. On local PTYs and direct (`Local`/`Wsl`) daemon connections
+    /// this bypasses all gating and writes raw bytes directly.
+    pub fn write_v2(&self, bytes: &[u8], flags: InputFlags, key_id: Option<u32>) -> Option<u64> {
+        self.claim_size();
+        let gated_v21 = matches!(&self.backend, Backend::Daemon { conn, .. } if !conn.endpoint().is_direct() && conn.supports_low_net());
+        let seq = self.write_raw_v2(bytes, flags, key_id);
+        // On remote v21 links, `seq == None` means the repeat was shed or the
+        // offline buffer was full — do not predict input that was not sent.
+        if !flags.contains(InputFlags::RELEASE) && (!gated_v21 || seq.is_some()) {
+            self.predict(bytes, seq);
+        }
+        seq
+    }
+
+    fn write_raw_v2(&self, bytes: &[u8], flags: InputFlags, key_id: Option<u32>) -> Option<u64> {
         match &self.backend {
             Backend::Local { input, .. } => {
                 let _ = input.lock().write(bytes);
                 if let Some(fg) = self.fg.get() {
                     fg.poke();
                 }
+                None
             }
             Backend::Daemon { conn, id, .. } => {
                 if *self.status.lock() == LinkStatus::NeedsReconnect {
@@ -840,35 +970,35 @@ impl Session {
                         *self.status.lock() = LinkStatus::Reconnecting;
                         conn.reconnect();
                     }
-                    return;
+                    return None;
                 }
-                conn.input(id.load(Ordering::Relaxed), bytes)
+                conn.input_v2(id.load(Ordering::Relaxed), bytes, flags, key_id)
             }
         }
     }
 
-    /// Guess the echo of input on its way to the shell (#16), not in the
-    /// alt screen and while connected. The guesses are drawn when
-    /// `ssh.local_echo` wants it for the link's round trip or the echo
-    /// delay measured from earlier guesses (a slow host, `ssh` inside a
-    /// session), whichever is longer.
-    fn predict(&self, bytes: &[u8]) {
+    /// Guess the echo of input on its way to the shell (#16), including
+    /// tentative Mosh++ prediction in TUIs when `SHOW_CURSOR` is active.
+    fn predict(&self, bytes: &[u8], input_seq: Option<u64>) {
         let setting = match self.local_echo.load(Ordering::Relaxed) {
             x if x == LocalEcho::Always as u8 => LocalEcho::Always,
             x if x == LocalEcho::Never as u8 => LocalEcho::Never,
             _ => LocalEcho::Auto,
         };
         let mut p = self.predictor.lock();
-        // Programs in the alternate screen or speaking the kitty keyboard
-        // protocol (key releases, CSI u keys) aren't a prompt to echo at.
         let mode = self.terminal.mode();
-        let on = setting != LocalEcho::Never
-            && *self.status.lock() == LinkStatus::Connected
-            && !mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD);
-        if !on {
+        let connected = *self.status.lock() == LinkStatus::Connected;
+        if setting == LocalEcho::Never {
             if p.deadline().is_some() {
                 p.reset();
             }
+            return;
+        }
+        // Any input queued while disconnected (which will replay on reconnect)
+        // or typed while the cursor is hidden must still fence and spoil the
+        // prompt so a subsequent password cannot leak via prediction (H4).
+        if !connected || !mode.contains(TermMode::SHOW_CURSOR) {
+            p.fence_unpredicted(&self.terminal, bytes);
             return;
         }
         let rtt = match &self.backend {
@@ -877,9 +1007,11 @@ impl Session {
         };
         let slow = rtt.max(p.echo_delay());
         p.set_visible(setting.wanted(slow));
-        // A few round trips, plus room for a busy host.
-        let timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);
-        p.input(&self.terminal, bytes, Instant::now(), timeout);
+        // When v21 `InputAck` drives mismatch clearing, give the wall-clock
+        // fallback generous headroom so 3G jitter never falsely triggers `glitch`.
+        let base_timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);
+        let timeout = if input_seq.is_some() { base_timeout.max(Duration::from_secs(8)) } else { base_timeout };
+        p.input_with_seq(&self.terminal, bytes, input_seq, Instant::now(), timeout);
     }
 
     pub fn set_local_echo(&self, setting: LocalEcho) {
@@ -891,9 +1023,7 @@ impl Session {
 
     /// Draw the predicted echo over a frame of the terminal.
     pub fn overlay_predictions(&self, frame: &mut Frame) {
-        // Where `predict` doesn't guess: guesses from before the program
-        // switched aren't drawn.
-        if !frame.mode.intersects(TermMode::ALT_SCREEN | TermMode::KITTY_KEYBOARD) {
+        if frame.mode.contains(TermMode::SHOW_CURSOR) {
             self.predictor.lock().overlay(frame);
         }
     }

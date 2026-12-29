@@ -524,6 +524,13 @@ impl Endpoint {
         matches!(self, Endpoint::Local)
     }
 
+    /// Direct machine-local transport (`Local` Unix socket/pipe or WSL2
+    /// `AF_VSOCK`): keeps the zero-overhead raw path with no compression,
+    /// state-sync coalescing, or remote repeat throttling.
+    pub fn is_direct(&self) -> bool {
+        matches!(self, Endpoint::Local | Endpoint::Wsl(_))
+    }
+
     /// Whether both take the same way to the same goattyd.
     pub fn same(&self, other: &Endpoint) -> bool {
         match (self, other) {

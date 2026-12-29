@@ -6,12 +6,15 @@ use std::io::Read;
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-#[cfg(unix)]
 use std::time::{Duration, Instant};
 
-use goatty_proto::{Frame, ReqId, ServerMsg, SessionId, SessionInfo, StreamOpts, TopLineCause, WinSize, encode, encode_server};
+use goatty_proto::{
+    CursorSnapshot, Frame, ReqId, RowPatch as WireRowPatch, ScreenPatchData, SemanticPromptKind, ServerMsg, SessionId, SessionInfo,
+    StreamMode, StreamOpts, TermEventKind, TopLineCause, WinSize, encode,
+};
+use goatty_term::patch::{RowMark, ScreenPatch, StateTracker};
 use goatty_term::process::ForegroundWatch;
 use goatty_term::pty::{Pty, PtyInput, PtyReader};
 use goatty_term::{MediaRewriter, TermSize, Terminal, UiEvent};
@@ -21,8 +24,80 @@ use parking_lot::Mutex;
 
 use crate::client::{Outbound, try_acquire_worker};
 use crate::flow::FlowControl;
+use crate::server::Daemon;
 #[cfg(unix)]
 use crate::systemd::StoredPty;
+
+const MODE_RAW: u8 = 0;
+const MODE_STATE_SYNC: u8 = 1;
+const MODE_STATUS_ONLY: u8 = 2;
+
+fn mode_to_u8(mode: StreamMode) -> u8 {
+    match mode {
+        StreamMode::Raw => MODE_RAW,
+        StreamMode::StateSync => MODE_STATE_SYNC,
+        StreamMode::StatusOnly => MODE_STATUS_ONLY,
+    }
+}
+
+fn u8_to_mode(v: u8) -> StreamMode {
+    match v {
+        MODE_STATE_SYNC => StreamMode::StateSync,
+        MODE_STATUS_ONLY => StreamMode::StatusOnly,
+        _ => StreamMode::Raw,
+    }
+}
+
+/// Max concurrent `ScreenPatch` frames allowed in flight per `StateSync` subscriber.
+const MAX_STATE_IN_FLIGHT: u32 = 2;
+/// Minimum interval between consecutive `StateSync` flushes for a busy session
+/// (first echo after idle flushes immediately with 0 ms wait).
+const STATE_COALESCE_INTERVAL: Duration = Duration::from_millis(32);
+/// Max hold time waiting for a DEC mode 2026 synchronized update to finish
+/// before sampling anyway so a misbehaving app cannot freeze the screen.
+const SYNC_HOLD_DEADLINE: Duration = Duration::from_millis(32);
+/// Safety-valve timeout if a `StateAck` is delayed across a stall.
+const STATE_ACK_SAFETY: Duration = Duration::from_secs(2);
+
+fn to_wire_patch(p: ScreenPatch) -> ScreenPatchData {
+    ScreenPatchData {
+        epoch: p.epoch,
+        base_generation: p.base_generation,
+        generation: p.generation,
+        cols: p.cols,
+        rows: p.rows,
+        alt_screen: p.alt_screen,
+        top_line: p.top_line,
+        scroll_up: p.scroll_up,
+        dirty_rows: p
+            .dirty_rows
+            .into_iter()
+            .map(|r| WireRowPatch {
+                row: r.row,
+                wrap: r.wrap,
+                mark: match r.mark {
+                    RowMark::None => SemanticPromptKind::None,
+                    RowMark::Prompt => SemanticPromptKind::Prompt,
+                    RowMark::Input => SemanticPromptKind::Input,
+                    RowMark::Output => SemanticPromptKind::Output,
+                },
+                vt: r.vt,
+            })
+            .collect(),
+        cursor: CursorSnapshot {
+            row: p.cursor.row,
+            col: p.cursor.col,
+            visible: p.cursor.visible,
+            shape: p.cursor.shape,
+            blinking: p.cursor.blinking,
+        },
+        mode_bits: p.mode_bits,
+        kitty_flags: p.kitty_flags,
+        primary_kitty_flags: p.primary_kitty_flags,
+        title: p.title,
+        extra_vt: p.extra_vt,
+    }
+}
 
 /// Max concurrent OSC 7 `canonicalize` worker threads per session (bounds
 /// thread leaks if a slow or unavailable mount stalls filesystem resolution).
@@ -148,6 +223,31 @@ pub(crate) struct Subscriber {
     wanted: Mutex<WinSize>,
     /// Compress snapshots (the connection sent `Compress`).
     pub(crate) zstd: AtomicBool,
+    /// Continuous streaming zstd is active on this connection (`CompressionMode::Stream`).
+    /// When true, `SubFlow::on_send` marks stream bytes as compressed so
+    /// highly-compressible floods cannot inflate `FlowControl`'s window on 3G.
+    pub(crate) stream_zstd: AtomicBool,
+    /// Defer inline images in snapshots (`SetStreamPolicy { defer_images }`).
+    pub(crate) defer_images: AtomicBool,
+    /// Active stream delivery mode (`MODE_RAW`, `MODE_STATE_SYNC`, `MODE_STATUS_ONLY`).
+    mode: AtomicU8,
+    /// v21 `StateSync`: last epoch sent to this subscriber.
+    state_epoch: AtomicU64,
+    /// v21 `StateSync`: highest generation sent to this subscriber in `state_epoch`.
+    state_sent_gen: AtomicU64,
+    /// v21 `StateSync`: highest generation acknowledged via `ClientMsg::StateAck`.
+    state_acked_gen: AtomicU64,
+    /// v21 `StateSync`: unacknowledged `ScreenPatch` frames currently in flight.
+    state_in_flight: AtomicU32,
+    /// v21 `StateSync`: timestamp of last sent `ScreenPatch` (for pacing / safety valve).
+    state_sent_at: Mutex<Option<Instant>>,
+    /// v21 `StateSync`: last `Terminal::graphics_fingerprint()` delivered to this
+    /// subscriber so inline images trigger a `Resync` when added/moved/removed.
+    last_graphics_fp: AtomicU64,
+    /// v21 `StateSync`: pending `(seq, written_at)` `InputAck`s held until a
+    /// `ScreenPatch` sampled at least `ECHO_ACK_DELAY` after `written_at` has
+    /// been sent on this session's lane (H3).
+    pending_input_acks: Mutex<VecDeque<(u64, Instant)>>,
 }
 
 /// What a connection's subscriptions get besides the stream.
@@ -155,6 +255,8 @@ pub(crate) struct Subscriber {
 pub(crate) struct SubFeatures {
     pub(crate) lines: bool,
     pub(crate) zstd: bool,
+    pub(crate) stream_zstd: bool,
+    pub(crate) defer_images: bool,
     pub(crate) cwd: bool,
     pub(crate) size_ctl: bool,
     pub(crate) flow_control: bool,
@@ -176,6 +278,10 @@ impl Drop for Subscriber {
 }
 
 impl Subscriber {
+    pub(crate) fn stream_mode(&self) -> StreamMode {
+        u8_to_mode(self.mode.load(Ordering::Relaxed))
+    }
+
     fn window(&self) -> u64 {
         self.flow.as_ref().map_or(self.fixed_window, SubFlow::window)
     }
@@ -192,10 +298,11 @@ impl Subscriber {
 
     fn push_stream(&self, frame: Frame, stream_len: usize, compressed: bool) -> bool {
         if stream_len > 0 {
+            let is_compressed = compressed || self.stream_zstd.load(Ordering::Relaxed);
             // Update `flow` before publishing `sent` so any `Ack` clamped to
             // `sent` always observes the corresponding `on_send`.
             if let Some(flow) = &self.flow {
-                flow.on_send(stream_len as u64, compressed);
+                flow.on_send(stream_len as u64, is_compressed);
             }
             self.sent.fetch_add(stream_len as u64, Ordering::AcqRel);
         }
@@ -210,13 +317,21 @@ impl Subscriber {
         self.sent.load(Ordering::Acquire).saturating_sub(self.acked.load(Ordering::Acquire))
     }
 
-    /// A snapshot message, compressed if the client asked for it.
-    fn push_snapshot(&self, msg: &ServerMsg) {
+    /// A snapshot message, encoded and compressed on the connection's writer
+    /// thread so zstd never runs while holding the session's `subs` lock (M4).
+    fn push_snapshot(&self, msg: ServerMsg) {
         let zstd = self.zstd.load(Ordering::Relaxed);
-        if let Ok(f) = encode_server(msg, zstd) {
-            let stream_len = msg.stream_len();
-            let compressed = zstd && f.len() < stream_len;
-            self.push_stream(f, stream_len, compressed);
+        let stream_len = msg.stream_len();
+        let compressed = (zstd && msg.payload_len() >= 1024) || self.stream_zstd.load(Ordering::Relaxed);
+        if stream_len > 0 {
+            if let Some(flow) = &self.flow {
+                flow.on_send(stream_len as u64, compressed);
+            }
+            self.sent.fetch_add(stream_len as u64, Ordering::AcqRel);
+        }
+        let ok = self.tx.send(Outbound::encode_session(msg, self.session, zstd)).is_ok();
+        if !ok {
+            self.release_flow();
         }
     }
 }
@@ -292,6 +407,7 @@ impl CwdState {
 pub(crate) struct CwdCoordinator {
     session_id: SessionId,
     subs: Arc<Mutex<Vec<Arc<Subscriber>>>>,
+    daemon: Weak<Daemon>,
     state: Mutex<CwdState>,
     workers: Arc<AtomicUsize>,
 }
@@ -300,12 +416,14 @@ impl CwdCoordinator {
     pub(crate) fn new(
         session_id: SessionId,
         subs: Arc<Mutex<Vec<Arc<Subscriber>>>>,
+        daemon: Weak<Daemon>,
         current: Option<String>,
         last_proc: Option<PathBuf>,
     ) -> Self {
         Self {
             session_id,
             subs,
+            daemon,
             state: Mutex::new(CwdState { current, last_proc, osc_seq: 0, proc_seq: 0 }),
             workers: Arc::new(AtomicUsize::new(0)),
         }
@@ -324,6 +442,9 @@ impl CwdCoordinator {
             update(&mut state)
         };
         let Some(cwd) = next else { return };
+        if let Some(d) = self.daemon.upgrade() {
+            d.mark_sessions_dirty();
+        }
         let Ok(frame) = encode(&ServerMsg::Cwd { session: self.session_id, cwd }) else { return };
         for sub in subs.iter() {
             if sub.cwd {
@@ -376,6 +497,7 @@ impl CwdCoordinator {
 
 pub(crate) struct Session {
     pub(crate) id: SessionId,
+    pub(crate) daemon: Weak<Daemon>,
     pub(crate) term: Terminal,
     /// Process control (kill, wait, foreground). Never held across I/O.
     pub(crate) pty: Mutex<Pty>,
@@ -387,6 +509,22 @@ pub(crate) struct Session {
     /// (un)subscribing are atomic with respect to the output stream: no gap,
     /// no overlap. Also acquired before `cwd.state` when notifying CWD changes.
     pub(crate) subs: Arc<Mutex<Vec<Arc<Subscriber>>>>,
+    /// Number of subscribers in `StateSync` or `StatusOnly` that need
+    /// out-of-band `ServerMsg::TermEvent` forwarding. Zero on local `Raw`-only
+    /// sessions so the output hot path does zero extra work.
+    pub(crate) event_subs: AtomicUsize,
+    /// Number of subscribers in `StreamMode::StateSync`. Zero on local `Raw`
+    /// sessions -> `state_tracker` stays `None` and the output hot path pays
+    /// one relaxed load.
+    pub(crate) state_sync_subs: AtomicUsize,
+    /// Set when terminal output or resize dirtied this session for `StateSync`.
+    pub(crate) state_dirty: AtomicBool,
+    /// Lazily allocated semantic diff tracker (only created once a `StateSync`
+    /// subscriber attaches).
+    pub(crate) state_tracker: Mutex<Option<StateTracker>>,
+    /// Timestamp when DEC mode 2026 synchronized output started holding back a
+    /// `StateSync` sample (bounded by [`SYNC_HOLD_DEADLINE`]).
+    pub(crate) sync_hold_since: Mutex<Option<Instant>>,
     pub(crate) created_unix: u64,
     /// The foreground program, kept current by `fg` (see [`Session::watch_foreground`]).
     pub(crate) process: Mutex<Option<String>>,
@@ -424,6 +562,10 @@ pub(crate) struct Session {
     /// only while `subs` is held so a subscriber racing with `finish` never
     /// misses `ServerMsg::Exited`.
     pub(crate) exited: Mutex<Option<Option<u32>>>,
+    /// v21: highest accepted `InputV2::seq` per connection lineage token,
+    /// bounded to the most recent 32 lineages for exactly-once replay across
+    /// cellular blackouts and reconnects.
+    pub(crate) input_seqs: Mutex<VecDeque<([u8; 16], u64)>>,
 }
 
 #[cfg(unix)]
@@ -555,6 +697,9 @@ impl Session {
 
     fn set_process(&self, name: Option<String>) {
         *self.process.lock() = name.clone();
+        if let Some(d) = self.daemon.upgrade() {
+            d.mark_sessions_dirty();
+        }
         let Ok(frame) = encode(&ServerMsg::Process { session: self.id, name }) else { return };
         // Not stream data: doesn't count against the flow-control window.
         for sub in self.subs.lock().iter() {
@@ -576,6 +721,31 @@ impl Session {
 
     pub(crate) fn set_osc_cwd(&self, cwd: String) {
         self.cwd.apply_osc_async(cwd);
+    }
+
+    /// Record `seq` for `lineage` (v21 `InputV2` exactly-once deduplication).
+    /// Returns `(true, seq)` when `seq` is fresh and should be written to the
+    /// PTY, or `(false, highest_seen)` when `seq` was already processed (e.g.
+    /// replayed after a cellular blackout before its `InputAck` arrived).
+    pub(crate) fn accept_input_seq(&self, lineage: [u8; 16], seq: u64) -> (bool, u64) {
+        if seq == 0 {
+            return (true, 0);
+        }
+        let mut map = self.input_seqs.lock();
+        if let Some(pos) = map.iter().position(|(tok, _)| *tok == lineage) {
+            let (_, last) = map[pos];
+            if seq <= last {
+                return (false, last);
+            }
+            map.remove(pos);
+            map.push_back((lineage, seq));
+            return (true, seq);
+        }
+        if map.len() >= 32 {
+            map.pop_front();
+        }
+        map.push_back((lineage, seq));
+        (true, seq)
     }
 
     pub(crate) fn info(&self) -> SessionInfo {
@@ -669,6 +839,17 @@ impl Session {
         if changed || self.term.cell_size() != (size.cell_width, size.cell_height) {
             self.term.resize(size);
         }
+        if changed {
+            if self.state_sync_subs.load(Ordering::Relaxed) > 0 {
+                self.state_dirty.store(true, Ordering::Release);
+                if let Some(d) = self.daemon.upgrade() {
+                    d.wake_state_sync();
+                }
+            }
+            if let Some(d) = self.daemon.upgrade() {
+                d.mark_sessions_dirty();
+            }
+        }
         changed
     }
 
@@ -693,7 +874,8 @@ impl Session {
     /// which brings its size. Caller holds `subs`.
     fn hand_over(&self, subs: &[Arc<Subscriber>], gone: u64) {
         let mut controller = self.controller.lock();
-        if controller.is_none_or(|c| c != gone && subs.iter().any(|s| s.conn == c)) {
+        let reserved = *self.creator.lock();
+        if controller.is_none_or(|c| c != gone && (subs.iter().any(|s| s.conn == c) || reserved == Some(c))) {
             return;
         }
         let next = subs.last();
@@ -704,6 +886,38 @@ impl Session {
         let changed = self.apply_size(ws);
         self.push_size_control(subs, None);
         self.push_resized(subs, changed, None);
+    }
+
+    /// Atomically transfer size control (and creator reservation) from an
+    /// evicted connection `old_conn` to its replacement `new_conn` BEFORE
+    /// `old_conn` unsubscribes, so a concurrent watcher never steals control
+    /// or resizes the session while `new_conn` is sending `AttachResume` (M-a).
+    pub(crate) fn transfer_control(&self, old_conn: u64, new_conn: u64) -> bool {
+        let _subs = self.subs.lock();
+        let mut transferred = false;
+        let mut controller = self.controller.lock();
+        let mut creator = self.creator.lock();
+        if *controller == Some(old_conn) {
+            *controller = Some(new_conn);
+            *creator = Some(new_conn);
+            transferred = true;
+        } else if *creator == Some(old_conn) {
+            *creator = Some(new_conn);
+            transferred = true;
+        }
+        transferred
+    }
+
+    /// Release any transferred control reservation if `conn` disconnected
+    /// without subscribing to this session.
+    pub(crate) fn release_control(&self, conn: u64) {
+        let subs = self.subs.lock();
+        let mut creator = self.creator.lock();
+        if *creator == Some(conn) {
+            *creator = None;
+        }
+        drop(creator);
+        self.hand_over(&subs, conn);
     }
 
     /// Caller holds `subs`.
@@ -801,12 +1015,22 @@ impl Session {
             size_ctl: features.size_ctl,
             wanted: Mutex::new(size),
             zstd: AtomicBool::new(features.zstd),
+            stream_zstd: AtomicBool::new(features.stream_zstd),
+            defer_images: AtomicBool::new(features.defer_images),
+            mode: AtomicU8::new(MODE_RAW),
+            state_epoch: AtomicU64::new(0),
+            state_sent_gen: AtomicU64::new(0),
+            state_acked_gen: AtomicU64::new(0),
+            state_in_flight: AtomicU32::new(0),
+            state_sent_at: Mutex::new(None),
+            last_graphics_fp: AtomicU64::new(if features.defer_images { 0 } else { self.term.graphics_fingerprint() }),
+            pending_input_acks: Mutex::new(VecDeque::new()),
         });
         // Before the snapshot: a watching client sizes its terminal first, so
         // the snapshot lands in a grid of the session's size.
         self.push_size_control(std::slice::from_ref(&sub), None);
-        let snapshot = self.term.reattach_snapshot_with_history(opts.history as usize);
-        sub.push_snapshot(&ServerMsg::Attached { req, session: self.id, snapshot });
+        let snapshot = self.term.reattach_snapshot_opts(opts.history as usize, !features.defer_images);
+        sub.push_snapshot(ServerMsg::Attached { req, session: self.id, snapshot });
         self.push_top_line(&sub, TopLineCause::Attach);
         let name = self.process.lock().clone();
         if name.is_some()
@@ -829,8 +1053,479 @@ impl Session {
             sub.release_flow();
         } else {
             subs.push(sub.clone());
+            self.recount_event_subs(&subs);
+        }
+        if let Some(d) = self.daemon.upgrade() {
+            d.mark_sessions_dirty();
         }
         sub
+    }
+
+    fn recount_event_subs(&self, subs: &[Arc<Subscriber>]) {
+        let count = subs.iter().filter(|s| s.stream_mode() != StreamMode::Raw).count();
+        self.event_subs.store(count, Ordering::Relaxed);
+        let new_ss = subs.iter().filter(|s| s.stream_mode() == StreamMode::StateSync).count();
+        let old_ss = self.state_sync_subs.swap(new_ss, Ordering::AcqRel);
+        if let Some(d) = self.daemon.upgrade() {
+            if new_ss > old_ss {
+                for _ in 0..(new_ss - old_ss) {
+                    d.add_state_sync_sub();
+                }
+            } else if old_ss > new_ss {
+                for _ in 0..(old_ss - new_ss) {
+                    d.remove_state_sync_sub();
+                }
+            }
+        }
+    }
+
+    /// Change the stream delivery mode for subscriber `conn`.
+    pub(crate) fn set_stream_mode(&self, conn: u64, mode: StreamMode) {
+        let subs = self.subs.lock();
+        let Some(sub) = subs.iter().find(|s| s.conn == conn) else { return };
+        let prev = sub.stream_mode();
+        if prev == mode {
+            return;
+        }
+        sub.mode.store(mode_to_u8(mode), Ordering::Release);
+        self.recount_event_subs(&subs);
+        match (prev, mode) {
+            (_, StreamMode::Raw) => {
+                // Returning from StatusOnly/StateSync to Raw: reset StateSync
+                // epoch so a later return to StateSync starts cleanly, flush
+                // any deferred StateSync InputAcks, and send a catch-up Resync.
+                sub.state_epoch.store(0, Ordering::Release);
+                sub.state_sent_gen.store(0, Ordering::Release);
+                sub.state_in_flight.store(0, Ordering::Release);
+                Self::flush_all_pending_input_acks(self.id, sub);
+                self.resync(sub);
+            }
+            (_, StreamMode::StatusOnly) => {
+                Self::flush_all_pending_input_acks(self.id, sub);
+                // Push current program status & title so a newly StatusOnly
+                // subscriber has accurate tab badges immediately.
+                let status_vt = self.term.status_vt_snapshot();
+                if !status_vt.is_empty()
+                    && let Ok(f) = encode(&ServerMsg::TermEvent { session: self.id, event: TermEventKind::StatusVt(status_vt) })
+                {
+                    sub.push(f, 0);
+                }
+            }
+            (_, StreamMode::StateSync) => {
+                // Sample current grid and immediately send an authoritative
+                // ScreenPatch (or Resync when active inline images are present
+                // and not deferred) so the client has an exact `(epoch, gen)`.
+                let mut tracker_guard = self.state_tracker.lock();
+                let tracker = tracker_guard.get_or_insert_with(StateTracker::new);
+                tracker.sample(&self.term);
+                let graphics_fp = if sub.defer_images.load(Ordering::Relaxed) { 0 } else { self.term.graphics_fingerprint() };
+                if graphics_fp != 0 && sub.last_graphics_fp.load(Ordering::Acquire) != graphics_fp {
+                    let latest_epoch = tracker.epoch();
+                    let latest_gen = tracker.generation();
+                    drop(tracker_guard);
+                    self.resync(sub);
+                    sub.last_graphics_fp.store(graphics_fp, Ordering::Release);
+                    sub.state_epoch.store(latest_epoch, Ordering::Release);
+                    sub.state_sent_gen.store(latest_gen, Ordering::Release);
+                    *sub.state_sent_at.lock() = Some(Instant::now());
+                    return;
+                }
+                let cur_epoch = sub.state_epoch.load(Ordering::Acquire);
+                let cur_gen = sub.state_sent_gen.load(Ordering::Acquire);
+                if let Some(patch) = tracker.build_patch(cur_epoch, cur_gen) {
+                    let wire = to_wire_patch(patch);
+                    sub.state_epoch.store(wire.epoch, Ordering::Release);
+                    sub.state_sent_gen.store(wire.generation, Ordering::Release);
+                    sub.state_in_flight.fetch_add(1, Ordering::AcqRel);
+                    *sub.state_sent_at.lock() = Some(Instant::now());
+                    if let Ok(f) = encode(&ServerMsg::ScreenPatch { session: self.id, patch: wire }) {
+                        sub.push(f, 0);
+                    }
+                }
+            }
+        }
+    }
+
+    /// v21 stateless incremental resume (`ClientMsg::AttachResume`).
+    ///
+    /// When `mode != StreamMode::Raw`, `last_epoch != 0`, and the session's
+    /// current `StateTracker` epoch matches `last_epoch` (no resize/screen
+    /// switch/daemon restart happened while away), replies with a tiny
+    /// `ServerMsg::Resumed` cumulative `ScreenPatch` instead of a full
+    /// `ServerMsg::Attached` snapshot. Otherwise falls back seamlessly to
+    /// `subscribe` + `set_stream_mode`.
+    pub(crate) fn subscribe_resume(
+        &self,
+        sub_conn: SubConn<'_>,
+        req: ReqId,
+        size: WinSize,
+        opts: StreamOpts,
+        mode: StreamMode,
+        resume: (u64, u64),
+    ) -> Arc<Subscriber> {
+        let (last_epoch, last_generation) = resume;
+        if mode == StreamMode::Raw || last_epoch == 0 {
+            let sub = self.subscribe(sub_conn, req, size, opts);
+            if mode != StreamMode::Raw {
+                self.set_stream_mode(sub_conn.id, mode);
+            }
+            return sub;
+        }
+
+        let SubConn { id: conn, features, flow: conn_flow, tx } = sub_conn;
+        let mut subs = self.subs.lock();
+        // Check whether our tracker's current epoch matches `last_epoch` and
+        // whether taking size control would resize the session.
+        let mut tracker_guard = self.state_tracker.lock();
+        let tracker = tracker_guard.get_or_insert_with(StateTracker::new);
+        tracker.sample(&self.term);
+        let size_matches = self.term.size() == (size.cols.max(2), size.rows.max(1));
+        if tracker.epoch() != last_epoch || !size_matches {
+            drop(tracker_guard);
+            drop(subs);
+            let sub = self.subscribe(sub_conn, req, size, opts);
+            self.set_stream_mode(conn, mode);
+            return sub;
+        }
+
+        // Epoch matches! Build cumulative patch (or empty no-op patch if already up to date).
+        let patch = tracker.build_patch(last_epoch, last_generation).unwrap_or_else(|| {
+            // Client is already at `last_generation`: build an empty no-op patch.
+            let mut empty = tracker.build_patch(0, 0).expect("sampled tracker has gen >= 1");
+            empty.base_generation = last_generation;
+            empty.dirty_rows.clear();
+            empty.scroll_up = 0;
+            empty.title = None;
+            empty.extra_vt.clear();
+            empty
+        });
+        let wire = to_wire_patch(patch);
+        let (patch_epoch, patch_gen) = (wire.epoch, wire.generation);
+        drop(tracker_guard);
+
+        subs.retain(|s| {
+            if s.conn == conn {
+                s.release_flow();
+                false
+            } else {
+                true
+            }
+        });
+        {
+            let mut controller = self.controller.lock();
+            let mut creator = self.creator.lock();
+            let reserved = creator.is_some_and(|c| c != conn);
+            if *creator == Some(conn) {
+                *creator = None;
+            }
+            drop(creator);
+            let free = controller.is_none_or(|c| c == conn || !subs.iter().any(|s| s.conn == c));
+            if (free && !reserved) || !features.size_ctl {
+                let took = *controller != Some(conn);
+                *controller = Some(conn);
+                drop(controller);
+                if took {
+                    self.push_size_control(&subs, None);
+                }
+            }
+        }
+
+        let (fixed_window, flow) = if opts.window >= StreamOpts::MAX_WINDOW {
+            (u64::from(opts.window), None)
+        } else {
+            let initial = u64::from(opts.window.max(StreamOpts::MIN_WINDOW));
+            let min_w =
+                if features.flow_control { u64::from(StreamOpts::MIN_WINDOW) } else { initial.max(u64::from(StreamOpts::REMOTE.window)) };
+            conn_flow.init_if_needed(initial, min_w, features.flow_control);
+            (initial, Some(SubFlow::new(conn_flow.clone())))
+        };
+        let sub = Arc::new(Subscriber {
+            conn,
+            session: self.id,
+            tx: tx.clone(),
+            fixed_window,
+            flow,
+            sent: AtomicU64::new(0),
+            acked: AtomicU64::new(0),
+            lagging: AtomicBool::new(false),
+            skipped: AtomicU64::new(0),
+            lines: features.lines,
+            cwd: features.cwd,
+            size_ctl: features.size_ctl,
+            wanted: Mutex::new(size),
+            zstd: AtomicBool::new(features.zstd),
+            stream_zstd: AtomicBool::new(features.stream_zstd),
+            defer_images: AtomicBool::new(features.defer_images),
+            mode: AtomicU8::new(mode_to_u8(mode)),
+            state_epoch: AtomicU64::new(patch_epoch),
+            state_sent_gen: AtomicU64::new(patch_gen),
+            state_acked_gen: AtomicU64::new(patch_gen),
+            state_in_flight: AtomicU32::new(0),
+            state_sent_at: Mutex::new(Some(Instant::now())),
+            last_graphics_fp: AtomicU64::new(if features.defer_images { 0 } else { self.term.graphics_fingerprint() }),
+            pending_input_acks: Mutex::new(VecDeque::new()),
+        });
+        self.push_size_control(std::slice::from_ref(&sub), None);
+        if let Ok(f) = encode(&ServerMsg::Resumed { req, session: self.id, patch: wire }) {
+            sub.push(f, 0);
+        }
+        let name = self.process.lock().clone();
+        if name.is_some()
+            && let Ok(f) = encode(&ServerMsg::Process { session: self.id, name })
+        {
+            sub.push(f, 0);
+        }
+        if sub.cwd {
+            let cwd = self.cwd.current();
+            if cwd.is_some()
+                && let Ok(f) = encode(&ServerMsg::Cwd { session: self.id, cwd })
+            {
+                sub.push(f, 0);
+            }
+        }
+        if let Some(code) = *self.exited.lock() {
+            if let Ok(f) = encode(&ServerMsg::Exited { session: self.id, code }) {
+                let _ = sub.tx.send(Outbound::session(f, self.id));
+            }
+            sub.release_flow();
+        } else {
+            subs.push(sub.clone());
+            self.recount_event_subs(&subs);
+        }
+        if let Some(d) = self.daemon.upgrade() {
+            d.mark_sessions_dirty();
+        }
+        sub
+    }
+
+    /// Queue an `InputAck` for a `StateSync` subscriber so it is emitted ONLY
+    /// after a `ScreenPatch` sampled at least `delay` after `written_at` has
+    /// been sent on this session's lane (preventing `InputAck` from arriving
+    /// before the echo patch and tripping predictor glitches, H3).
+    /// Returns `true` if deferred to `StateSync`, `false` if the subscriber is
+    /// not in `StateSync` (caller should emit via `input_loop`).
+    pub(crate) fn defer_state_sync_input_ack(&self, sub: &Subscriber, seq: u64, written_at: Instant) -> bool {
+        if sub.stream_mode() != StreamMode::StateSync {
+            return false;
+        }
+        sub.pending_input_acks.lock().push_back((seq, written_at));
+        if !self.state_dirty.swap(true, Ordering::AcqRel)
+            && let Some(d) = self.daemon.upgrade()
+        {
+            d.wake_state_sync();
+        }
+        true
+    }
+
+    fn flush_all_pending_input_acks(session_id: SessionId, sub: &Subscriber) {
+        let mut q = sub.pending_input_acks.lock();
+        if let Some((ack_seq, _)) = q.back().copied() {
+            q.clear();
+            drop(q);
+            if let Ok(f) = encode(&ServerMsg::InputAck { session: session_id, ack_seq }) {
+                sub.push(f, 0);
+            }
+        }
+    }
+
+    /// Client acknowledged applying `ScreenPatch` up to `(epoch, generation)`.
+    pub(crate) fn on_state_ack(&self, sub: &Subscriber, epoch: u64, generation: u64) {
+        if sub.state_epoch.load(Ordering::Acquire) != epoch {
+            return;
+        }
+        sub.state_acked_gen.fetch_max(generation, Ordering::AcqRel);
+        let sent = sub.state_sent_gen.load(Ordering::Acquire);
+        if generation >= sent {
+            sub.state_in_flight.store(0, Ordering::Release);
+        } else {
+            let _ = sub.state_in_flight.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+        }
+        if self.state_dirty.load(Ordering::Acquire)
+            && let Some(d) = self.daemon.upgrade()
+        {
+            d.wake_state_sync();
+        }
+    }
+
+    /// Sample this session and fan out cumulative `ScreenPatch`es to paced
+    /// `StateSync` subscribers. Returns `Some(delay)` if the scheduler should
+    /// revisit after `delay` (e.g. coalescing or mode-2026 hold).
+    ///
+    /// Lock ordering: ALWAYS `subs` → `state_tracker` → `term` (matching
+    /// `set_stream_mode` and `subscribe_resume`), and pacing eligibility is
+    /// checked BEFORE locking `state_tracker` or `term` so a slow `StateSync`
+    /// subscriber never contends with a local `Raw` flood.
+    pub(crate) fn flush_state_sync(&self) -> Option<Duration> {
+        if self.state_sync_subs.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        if !self.state_dirty.load(Ordering::Acquire) {
+            return None;
+        }
+
+        let subs = self.subs.lock();
+        self.flush_state_sync_locked(&subs, false)
+    }
+
+    /// Caller holds `subs`. When `force` is true (e.g. on process exit),
+    /// bypasses coalescing, `MAX_STATE_IN_FLIGHT`, and DEC mode 2026 holds so
+    /// the final screen state is guaranteed to precede `ServerMsg::Exited`.
+    fn flush_state_sync_locked(&self, subs: &[Arc<Subscriber>], force: bool) -> Option<Duration> {
+        let now = Instant::now();
+        let mut retry_after: Option<Duration> = None;
+        let mut any_deferred = false;
+        let mut eligible: Vec<usize> = Vec::new();
+        const INPUT_ACK_ECHO_DELAY: Duration = Duration::from_millis(50);
+
+        for (idx, sub) in subs.iter().enumerate() {
+            if sub.stream_mode() != StreamMode::StateSync {
+                continue;
+            }
+            // Check if this subscriber has pending InputAcks that aren't mature yet.
+            let pending_ack_wait = sub.pending_input_acks.lock().front().map(|&(_, t)| {
+                let elapsed = now.saturating_duration_since(t);
+                if elapsed < INPUT_ACK_ECHO_DELAY { INPUT_ACK_ECHO_DELAY - elapsed } else { Duration::ZERO }
+            });
+            if !force {
+                let last_sent = *sub.state_sent_at.lock();
+                if let Some(t) = last_sent {
+                    let since = now.saturating_duration_since(t);
+                    if since < STATE_COALESCE_INTERVAL {
+                        any_deferred = true;
+                        let rem = STATE_COALESCE_INTERVAL - since;
+                        retry_after = Some(retry_after.map_or(rem, |cur| cur.min(rem)));
+                        continue;
+                    }
+                }
+                let in_flight = sub.state_in_flight.load(Ordering::Acquire);
+                let safety_expired = last_sent.is_none_or(|t| now.saturating_duration_since(t) >= STATE_ACK_SAFETY);
+                if in_flight >= MAX_STATE_IN_FLIGHT && !safety_expired {
+                    any_deferred = true;
+                    continue;
+                }
+            }
+            if let Some(rem) = pending_ack_wait
+                && !rem.is_zero()
+                && !force
+            {
+                any_deferred = true;
+                retry_after = Some(retry_after.map_or(rem, |cur| cur.min(rem)));
+            }
+            eligible.push(idx);
+        }
+
+        if eligible.is_empty() {
+            // Leave `state_dirty` armed when any subscriber was deferred so an
+            // incoming `StateAck` or coalesce timer always sees it; clear only
+            // if there are no `StateSync` subscribers left.
+            if !any_deferred {
+                self.state_dirty.store(false, Ordering::Release);
+            }
+            return retry_after;
+        }
+
+        // Honor DEC mode 2026 synchronized output up to SYNC_HOLD_DEADLINE.
+        if !force {
+            if self.term.synchronized_output() {
+                let mut hold = self.sync_hold_since.lock();
+                let since = *hold.get_or_insert_with(Instant::now);
+                let elapsed = since.elapsed();
+                if elapsed < SYNC_HOLD_DEADLINE {
+                    let rem = SYNC_HOLD_DEADLINE - elapsed;
+                    return Some(retry_after.map_or(rem, |cur| cur.min(rem)));
+                }
+                *hold = None;
+            } else {
+                *self.sync_hold_since.lock() = None;
+            }
+        }
+
+        // Only clear `state_dirty` if no subscriber is deferred; keeping it
+        // true throughout avoids a lost wakeup if `on_state_ack` races right here.
+        if !any_deferred {
+            self.state_dirty.store(false, Ordering::Release);
+        }
+
+        let graphics_fp = self.term.graphics_fingerprint();
+        let mut tracker_guard = self.state_tracker.lock();
+        let tracker = tracker_guard.get_or_insert_with(StateTracker::new);
+        tracker.sample(&self.term);
+        let latest_epoch = tracker.epoch();
+        let latest_gen = tracker.generation();
+
+        let mut resync_indices: Vec<usize> = Vec::new();
+        let mut ack_indices: Vec<usize> = Vec::new();
+        for idx in eligible {
+            let sub = &subs[idx];
+            ack_indices.push(idx);
+            // If inline images were added, moved, or deleted and this client
+            // did not ask to defer images, send a Resync (which replays/clears
+            // images faithfully) and advance its `(epoch, generation)` cursor.
+            if !sub.defer_images.load(Ordering::Relaxed) {
+                let prev_fp = sub.last_graphics_fp.load(Ordering::Acquire);
+                if prev_fp != graphics_fp {
+                    sub.last_graphics_fp.store(graphics_fp, Ordering::Release);
+                    sub.state_epoch.store(latest_epoch, Ordering::Release);
+                    sub.state_sent_gen.store(latest_gen, Ordering::Release);
+                    *sub.state_sent_at.lock() = Some(now);
+                    resync_indices.push(idx);
+                    continue;
+                }
+            }
+            let cur_epoch = sub.state_epoch.load(Ordering::Acquire);
+            let cur_gen = sub.state_sent_gen.load(Ordering::Acquire);
+            if cur_epoch == latest_epoch && cur_gen >= latest_gen {
+                continue;
+            }
+            let last_sent = *sub.state_sent_at.lock();
+            let safety_expired = last_sent.is_none_or(|t| now.saturating_duration_since(t) >= STATE_ACK_SAFETY);
+            if let Some(patch) = tracker.build_patch(cur_epoch, cur_gen) {
+                let wire = to_wire_patch(patch);
+                sub.state_epoch.store(wire.epoch, Ordering::Release);
+                sub.state_sent_gen.store(wire.generation, Ordering::Release);
+                if force || safety_expired {
+                    sub.state_in_flight.store(1, Ordering::Release);
+                } else {
+                    sub.state_in_flight.fetch_add(1, Ordering::AcqRel);
+                }
+                *sub.state_sent_at.lock() = Some(now);
+                if let Ok(f) = encode(&ServerMsg::ScreenPatch { session: self.id, patch: wire }) {
+                    sub.push(f, 0);
+                }
+            }
+        }
+        drop(tracker_guard);
+
+        for idx in resync_indices {
+            self.resync(&subs[idx]);
+        }
+
+        // Emit mature `InputAck`s strictly AFTER the `ScreenPatch` / `Resync`
+        // sampled at `now` so the client always applies the echo before the ack (H3).
+        for idx in ack_indices {
+            let sub = &subs[idx];
+            let mut q = sub.pending_input_acks.lock();
+            let mut ack_seq: Option<u64> = None;
+            while let Some(&(seq, written_at)) = q.front() {
+                if force || now.saturating_duration_since(written_at) >= INPUT_ACK_ECHO_DELAY {
+                    q.pop_front();
+                    ack_seq = Some(ack_seq.map_or(seq, |prev| prev.max(seq)));
+                } else {
+                    let rem = INPUT_ACK_ECHO_DELAY - now.saturating_duration_since(written_at);
+                    retry_after = Some(retry_after.map_or(rem, |cur| cur.min(rem)));
+                    self.state_dirty.store(true, Ordering::Release);
+                    break;
+                }
+            }
+            drop(q);
+            if let Some(ack_seq) = ack_seq
+                && let Ok(f) = encode(&ServerMsg::InputAck { session: self.id, ack_seq })
+            {
+                sub.push(f, 0);
+            }
+        }
+
+        retry_after
     }
 
     pub(crate) fn unsubscribe(&self, conn: u64) {
@@ -843,12 +1538,16 @@ impl Session {
                 true
             }
         });
+        self.recount_event_subs(&subs);
         let mut creator = self.creator.lock();
         if *creator == Some(conn) {
             *creator = None;
         }
         drop(creator);
         self.hand_over(&subs, conn);
+        if let Some(d) = self.daemon.upgrade() {
+            d.mark_sessions_dirty();
+        }
     }
 
     /// Client acknowledged `consumed` bytes. If it was lagging and has now
@@ -890,9 +1589,9 @@ impl Session {
 
     /// Caller holds `subs`.
     pub(crate) fn resync(&self, sub: &Subscriber) {
-        let snapshot = self.term.resync_snapshot();
+        let snapshot = self.term.resync_snapshot_opts(!sub.defer_images.load(Ordering::Relaxed));
         let skipped = sub.skipped.swap(0, Ordering::AcqRel);
-        sub.push_snapshot(&ServerMsg::Resync { session: self.id, skipped, snapshot });
+        sub.push_snapshot(ServerMsg::Resync { session: self.id, skipped, snapshot });
         self.push_top_line(sub, TopLineCause::Resync);
         sub.lagging.store(false, Ordering::Release);
     }
@@ -901,10 +1600,16 @@ impl Session {
     pub(crate) fn finish(&self, code: Option<u32>) {
         let exited = encode(&ServerMsg::Exited { session: self.id, code }).ok();
         let mut subs = self.subs.lock();
+        // Force-flush any pending StateSync diff under `subs` before sending
+        // `Exited` so StateSync clients always see the final output lines.
+        if self.state_sync_subs.load(Ordering::Acquire) > 0 {
+            self.state_dirty.store(true, Ordering::Release);
+            let _ = self.flush_state_sync_locked(&subs, true);
+        }
         *self.exited.lock() = Some(code);
         for sub in subs.drain(..) {
             // Let lagging clients see the final screen before the end.
-            if sub.lagging.load(Ordering::Acquire) {
+            if sub.stream_mode() == StreamMode::Raw && sub.lagging.load(Ordering::Acquire) {
                 self.resync(&sub);
             }
             if let Some(f) = &exited {
@@ -915,6 +1620,7 @@ impl Session {
             // already-released subscribers.
             sub.release_flow();
         }
+        self.recount_event_subs(&subs);
     }
 }
 
@@ -938,10 +1644,62 @@ fn dispatch_output_chunk(s: &Session, media: &mut MediaRewriter, chunk: &[u8]) {
         broadcast_output(s, piece);
     }
     let mut cwd_changed = false;
+    let mut title_changed = false;
+    let want_events = s.event_subs.load(Ordering::Relaxed) > 0;
+    let mut out_events: Vec<TermEventKind> = Vec::new();
+    let mut status_dirty = false;
     for ev in s.ui_events.try_iter() {
-        if matches!(ev, UiEvent::CwdChanged) {
-            cwd_changed = true;
+        match ev {
+            UiEvent::CwdChanged => cwd_changed = true,
+            UiEvent::Title(t) => {
+                title_changed = true;
+                if want_events {
+                    out_events.push(TermEventKind::Title(t));
+                }
+            }
+            UiEvent::ResetTitle => {
+                title_changed = true;
+                if want_events {
+                    out_events.push(TermEventKind::Title(String::new()));
+                }
+            }
+            UiEvent::Bell if want_events => out_events.push(TermEventKind::Bell),
+            UiEvent::Notification { title, body } if want_events => {
+                out_events.push(TermEventKind::Notification { title, body });
+            }
+            UiEvent::CommandFinished { exit } if want_events => {
+                out_events.push(TermEventKind::CommandFinished { exit_code: exit });
+            }
+            UiEvent::CommandLine(line) if want_events => {
+                out_events.push(TermEventKind::CommandLine { line });
+            }
+            UiEvent::ClipboardStore { primary, text } if want_events => {
+                out_events.push(TermEventKind::ClipboardStore { clipboard: if primary { b'p' } else { b'c' }, data: text.into_bytes() });
+            }
+            UiEvent::Status { .. } if want_events => status_dirty = true,
+            _ => {}
         }
+    }
+    if status_dirty {
+        let vt = s.term.status_vt_snapshot();
+        if !vt.is_empty() {
+            out_events.push(TermEventKind::StatusVt(vt));
+        }
+    }
+    if !out_events.is_empty() {
+        let subs = s.subs.lock();
+        for event in out_events {
+            if let Ok(frame) = encode(&ServerMsg::TermEvent { session: s.id, event }) {
+                for sub in subs.iter() {
+                    if sub.stream_mode() != StreamMode::Raw {
+                        sub.push(frame.clone(), 0);
+                    }
+                }
+            }
+        }
+    }
+    if title_changed && let Some(d) = s.daemon.upgrade() {
+        d.mark_sessions_dirty();
     }
     if cwd_changed && let Some(dir) = s.term.current_directory() {
         s.set_osc_cwd(dir.to_string_lossy().into_owned());
@@ -960,10 +1718,14 @@ fn broadcast_output(s: &Session, chunk: &[u8]) {
     {
         let mut subs = s.subs.lock();
         s.term.feed(chunk);
+        let has_state_sync = s.state_sync_subs.load(Ordering::Relaxed) > 0;
         // Encode once, lazily: nobody may be listening, or everyone
         // may be lagging.
         let mut frame: Option<Frame> = None;
         subs.retain(|sub| {
+            if sub.stream_mode() != StreamMode::Raw {
+                return true;
+            }
             if sub.lagging.load(Ordering::Acquire) {
                 sub.skipped.fetch_add(n as u64, Ordering::Relaxed);
                 return true;
@@ -978,6 +1740,13 @@ fn broadcast_output(s: &Session, chunk: &[u8]) {
                 frame.get_or_insert_with(|| encode(&ServerMsg::Output { session: s.id, data: chunk.to_vec() }).expect("encode")).clone();
             sub.push(f, n)
         });
+        drop(subs);
+        if has_state_sync
+            && !s.state_dirty.swap(true, Ordering::AcqRel)
+            && let Some(d) = s.daemon.upgrade()
+        {
+            d.wake_state_sync();
+        }
     }
 }
 
@@ -1055,18 +1824,30 @@ mod tests {
             size_ctl: false,
             wanted: Mutex::new(WinSize { cols: 80, rows: 24, cell_width: 0, cell_height: 0 }),
             zstd: AtomicBool::new(false),
+            stream_zstd: AtomicBool::new(false),
+            defer_images: AtomicBool::new(false),
+            mode: AtomicU8::new(MODE_RAW),
+            state_epoch: AtomicU64::new(0),
+            state_sent_gen: AtomicU64::new(0),
+            state_acked_gen: AtomicU64::new(0),
+            state_in_flight: AtomicU32::new(0),
+            state_sent_at: Mutex::new(None),
+            last_graphics_fp: AtomicU64::new(0),
+            pending_input_acks: Mutex::new(VecDeque::new()),
         });
         let subs = Arc::new(Mutex::new(vec![sub]));
-        let coord = Arc::new(CwdCoordinator::new(1, subs, None, None));
+        let coord = Arc::new(CwdCoordinator::new(1, subs, Weak::new(), None, None));
         (coord, rx)
     }
 
     fn drain_cwds(rx: &flume::Receiver<Outbound>) -> Vec<Option<String>> {
         let mut out = Vec::new();
         while let Ok(item) = rx.try_recv() {
-            let msg: ServerMsg = goatty_proto::read_msg(&mut std::io::Cursor::new(&item.frame)).unwrap();
-            if let ServerMsg::Cwd { cwd, .. } = msg {
-                out.push(cwd);
+            if let crate::client::Payload::Frame(frame) = item.payload {
+                let msg: ServerMsg = goatty_proto::read_msg(&mut std::io::Cursor::new(&frame)).unwrap();
+                if let ServerMsg::Cwd { cwd, .. } = msg {
+                    out.push(cwd);
+                }
             }
         }
         out

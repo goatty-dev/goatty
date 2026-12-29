@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -26,7 +27,15 @@ use crate::tailnet::{self, Dialer, HostTailscale};
 use crate::workspace::Event;
 use crate::workspace::catalog::has_workspaces;
 use crate::workspace::saved::Layout;
-use crate::{CoreError, Ctx, demo, now_unix, routes, wire};
+use crate::{CoreError, Ctx, demo, now_unix, routes};
+
+/// Foreground heartbeat cadence on remote connections.
+const FOREGROUND_HEARTBEAT: Duration = Duration::from_secs(5);
+/// Background heartbeat cadence (under goattyd's 60 s `SILENT_AFTER`) so the
+/// cellular radio can sleep on SSH, Tailscale, and LAN alike (U2).
+const BACKGROUND_HEARTBEAT: Duration = Duration::from_secs(44);
+/// Initial scrollback lines per attach when data saver / metered mode is active.
+const SAVER_HISTORY_LIMIT: u32 = 300;
 
 /// What went wrong with a connection, for the right words and buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -236,23 +245,39 @@ impl From<&goatty_ssh::Error> for Failure {
     }
 }
 
-/// What [`wire`] asks about the app, for one host.
+/// Counts wire bytes for a host (used by plain SSH shells, which bypass
+/// `goatty_client::Connection`'s built-in byte counter).
 struct WirePolicy {
     ctx: Arc<Ctx>,
     host: String,
 }
 
-impl wire::Policy for WirePolicy {
-    fn in_background(&self) -> bool {
-        !self.ctx.foreground.load(Ordering::Acquire)
-    }
-
-    fn saves_data(&self) -> bool {
-        self.ctx.saves_data()
-    }
-
+impl WirePolicy {
     fn count(&self, received: usize, sent: usize) {
         self.ctx.usage.add(&self.host, received, sent, self.ctx.network.get().cellular);
+    }
+}
+
+/// Pass-through `Read`/`Write` wrapper counting raw bytes for plain SSH shells.
+struct Counted<T>(T, Arc<WirePolicy>);
+
+impl<T: Read> Read for Counted<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        self.1.count(n, 0);
+        Ok(n)
+    }
+}
+
+impl<T: Write> Write for Counted<T> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(buf)?;
+        self.1.count(0, n);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
     }
 }
 
@@ -318,10 +343,9 @@ impl RemoteShell for Shell {
             Ok(e) => {
                 *self.failure.lock() = None;
                 *self.reached.lock() = Some(Instant::now());
-                let (stdin, stdout) = wire::wrap(Box::new(e.stdin), Box::new(e.stdout), self.policy.clone());
                 Ok(RemoteProcess {
-                    stdin: Box::new(stdin),
-                    stdout: Box::new(stdout),
+                    stdin: Box::new(e.stdin),
+                    stdout: Box::new(e.stdout),
                     stderr: Box::new(e.stderr),
                     control: Box::new(Process(e.control)),
                 })
@@ -392,8 +416,8 @@ impl Starter for Shells {
             forward_agent: self.forward_agent,
         };
         let mut shell = goatty_plain::Shell::from(self.login.shell(&terminal, true)?);
-        shell.stdin = Box::new(wire::Counted(shell.stdin, self.policy.clone()));
-        shell.stdout = Box::new(wire::Counted(shell.stdout, self.policy.clone()));
+        shell.stdin = Box::new(Counted(shell.stdin, self.policy.clone()));
+        shell.stdout = Box::new(Counted(shell.stdout, self.policy.clone()));
         Ok(shell)
     }
 }
@@ -897,12 +921,62 @@ impl HostConn {
         }
         self.ctx.hosts.lock().edit(&self.id, |h| h.last_used = now_unix());
         self.remember_route();
+        // U2: unified connection policy (wire byte counting, adaptive heartbeat
+        // cadence, and metered history cap) across SSH, Tailscale, and LAN.
+        {
+            let ctx = self.ctx.clone();
+            let host_id = self.id.clone();
+            conn.set_byte_counter(Some(Arc::new(move |rx, tx| {
+                ctx.usage.add(&host_id, rx, tx, ctx.network.get().cellular);
+            })));
+        }
+        self.apply_policy();
+        // v21: subscribe to push session-list updates so `watch_link` doesn't
+        // need to poll `list_sessions()` every 5–15 seconds.
+        {
+            let weak = Arc::downgrade(self);
+            let conn_weak = Arc::downgrade(&conn);
+            conn.watch_sessions(Arc::new(move |_seq, sessions| {
+                let (Some(host), Some(c)) = (weak.upgrade(), conn_weak.upgrade()) else { return };
+                host.apply_sessions_push(&c, sessions);
+            }));
+        }
         self.ctx.send(Event::Up { host: self.id.clone() });
         self.refresh();
         let weak = Arc::downgrade(self);
         let watch = Arc::downgrade(&conn);
         let _ = std::thread::Builder::new().name("goatty-watch".into()).spawn(move || watch_link(&weak, &watch, attempt));
         self.learn_who(&conn);
+    }
+
+    /// Push the current foreground / data-saver policy onto this host's live
+    /// `goatty_client::Connection` (works uniformly on SSH, Tailscale, and LAN).
+    pub fn apply_policy(&self) {
+        let Some(conn) = self.connection() else { return };
+        let fg = self.ctx.foreground.load(Ordering::Acquire);
+        conn.set_heartbeat_interval(if fg { FOREGROUND_HEARTBEAT } else { BACKGROUND_HEARTBEAT });
+        let saves = self.ctx.saves_data();
+        conn.set_history_limit(saves.then_some(SAVER_HISTORY_LIMIT));
+        // v21: enable continuous streaming zstd (64 KiB sliding dictionary) on
+        // all remote transports, and defer heavy inline images under Data Saver.
+        conn.set_stream_policy(goatty_client::CompressionMode::Stream { window_log: goatty_proto::STREAM_ZSTD_WINDOW_LOG }, saves);
+    }
+
+    /// Apply a v21 `ServerMsg::SessionsChanged` push update without polling.
+    fn apply_sessions_push(&self, conn: &Arc<Connection>, sessions: Vec<goatty_proto::SessionInfo>) {
+        if !self.connection().is_some_and(|c| Arc::ptr_eq(&c, conn)) {
+            return;
+        }
+        let changed = {
+            let mut s = self.state.lock();
+            s.sessions_at = Some(now_unix());
+            let changed = s.sessions != sessions;
+            s.sessions = sessions;
+            changed
+        };
+        if changed {
+            self.ctx.changed(Topic::Hosts);
+        }
     }
 
     /// Which goattyd this is, by its key: another saved host may lead there
@@ -1107,8 +1181,14 @@ impl HostConn {
             return;
         }
         match (dialer, conn) {
-            // The tunnel moves between networks by itself.
-            (Some(_), Some(conn)) if conn.is_connected() => self.check_alive(Duration::from_secs(4)),
+            // The tunnel moves between networks by itself: probe liveness AND
+            // start a non-destructive hedged reconnect in parallel so a silent
+            // half-open TCP socket swaps over immediately without dropping a
+            // still-healthy tunnel.
+            (Some(_), Some(conn)) if conn.is_connected() => {
+                conn.hedge_reconnect(false);
+                self.check_alive(Duration::from_secs(4));
+            }
             (Some(dialer), Some(conn)) if dialer.refused().is_none() => conn.reconnect(),
             (Some(_), _) => {}
             _ => self.drop_link(),
@@ -1149,22 +1229,34 @@ impl HostConn {
     }
 
     /// Whether the link still answers; if not, drop it so that it's made
-    /// again. Blocks up to `patience`.
+    /// again. Blocks up to an RTT-aware patience floor so one lost packet on
+    /// 3G never tears down a healthy connection (M3).
     pub fn check_alive(self: &Arc<Self>, patience: Duration) {
         let Some(conn) = self.connection() else { return };
         if !conn.is_connected() {
             return;
         }
+        // Bytes just arrived on this link: it's demonstrably alive.
+        if conn.recently_received(Duration::from_secs(2)) {
+            return;
+        }
+        // Scale patience to observed RTT (e.g., 400 ms RTT -> ~4.6 s) so one
+        // lost packet on 3G doesn't trigger a needless full reconnect.
+        let rtt_budget = conn.rtt().map_or(Duration::ZERO, |r| r.saturating_mul(4) + Duration::from_secs(2));
+        let effective = patience.max(rtt_budget).min(Duration::from_secs(10));
         let plain = self.is_plain().then(|| self.state.lock().shell.clone()).flatten();
-        let (tx, rx) = flume::bounded(1);
-        std::thread::spawn(move || {
-            let _ = tx.send(match plain {
-                Some(shell) => shell.login.check(),
-                None => conn.list_sessions().is_ok(),
-            });
-        });
-        if !rx.recv_timeout(patience).unwrap_or(false) {
-            log::info!("no answer after coming back; connecting again");
+        let alive = match plain {
+            Some(shell) => {
+                let (tx, rx) = flume::bounded(1);
+                std::thread::spawn(move || {
+                    let _ = tx.send(shell.login.check());
+                });
+                rx.recv_timeout(effective).unwrap_or(false)
+            }
+            None => conn.ping(effective).is_ok() || conn.recently_received(effective),
+        };
+        if !alive {
+            log::info!("no answer after {effective:?}; connecting again");
             self.drop_link();
         }
     }
@@ -1427,11 +1519,14 @@ fn watch_link(host: &Weak<HostConn>, conn: &Weak<Connection>, attempt: u64) {
             }
             was = Some(now);
         }
-        // Titles and programs of sessions that aren't open here.
-        let every = Duration::from_secs(if host.ctx.saves_data() { 15 } else { 5 });
-        if up && front && last_list.elapsed() > every {
-            last_list = Instant::now();
-            host.refresh();
+        // Titles and programs of sessions that aren't open here. v21 daemons
+        // push `SessionsChanged` automatically, so only v20 daemons need polling.
+        if !conn.supports_low_net() {
+            let every = Duration::from_secs(if host.ctx.saves_data() { 15 } else { 5 });
+            if up && front && last_list.elapsed() > every {
+                last_list = Instant::now();
+                host.refresh();
+            }
         }
     }
 }

@@ -411,7 +411,22 @@ impl PlainHost {
             | ClientMsg::RetiredClaimLayout
             | ClientMsg::RetiredListLayouts
             | ClientMsg::RetiredClaimLayoutId
-            | ClientMsg::RetiredReleaseLayout => {}
+            | ClientMsg::RetiredReleaseLayout
+            | ClientMsg::SetStreamMode { .. }
+            | ClientMsg::StateAck { .. }
+            | ClientMsg::EvictConnection { .. }
+            | ClientMsg::WatchSessions { .. } => {}
+            ClientMsg::SetStreamPolicy { .. } => reply(ServerMsg::StreamPolicy { compression: goatty_proto::CompressionMode::None }),
+            ClientMsg::InputV2 { session, seq, data, .. } => {
+                if let Some(s) = self.get(session) {
+                    s.input(data);
+                    reply(ServerMsg::InputAck { session, ack_seq: seq });
+                }
+            }
+            ClientMsg::AttachResume { req, session, size, opts, .. } => match self.get(session) {
+                Some(s) => s.subscribe(client.n, &client.out, req, size, opts.history),
+                None => refuse(req, format!("no session {session}")),
+            },
         }
     }
 

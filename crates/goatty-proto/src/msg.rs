@@ -26,11 +26,13 @@
 use serde::{Deserialize, Serialize};
 
 /// The newest protocol version this build speaks.
-pub const PROTOCOL_VERSION: u32 = 20;
+pub const PROTOCOL_VERSION: u32 = 21;
 
 /// The oldest protocol version this build still speaks. v20 makes workspaces
 /// multi-host (`WorkspaceUid`, LWW rename timestamps, wall-clock activity,
-/// and cross-host `peers` metadata on `WorkspaceInfo`).
+/// and cross-host `peers` metadata on `WorkspaceInfo`). Keeping v20 here lets
+/// v21 clients still connect to v20 Tailscale/LAN hosts and upgrade them in
+/// place via `InstallDaemon`.
 pub const MIN_PROTOCOL_VERSION: u32 = 20;
 
 /// The oldest daemon a client may still ask to restart or stop
@@ -97,6 +99,16 @@ pub const INSTALL_SINCE: u32 = 19;
 /// LWW rename timestamps, comparable wall-clock activity timestamps, and
 /// [`WorkspacePeer`] hints (`SetWorkspacePeers`).
 pub const MULTI_HOST_WORKSPACES_SINCE: u32 = 20;
+
+/// v21: low-network and cellular resilience: per-session stream modes
+/// (`StreamMode::StateSync`, `StreamMode::StatusOnly`), connection-level
+/// streaming zstd (`SetStreamPolicy` / `ServerMsg::StreamPolicy`),
+/// sequenced input with echo-aligned acks and sticky-key release (`InputV2`,
+/// `InputAck`), stateless `(epoch, gen)` resume (`AttachResume` / `Resumed`),
+/// hedged reconnect eviction (`ConnectionToken` / `EvictConnection`),
+/// out-of-band terminal events (`TermEvent`), and push session lists
+/// (`WatchSessions` / `SessionsChanged`).
+pub const LOW_NET_SINCE: u32 = 21;
 
 /// The size of each `InstallDaemon` part a client sends: small enough that
 /// the upload doesn't hold up a session's input on the same link.
@@ -640,6 +652,220 @@ pub enum ClientMsg {
         id: WorkspaceId,
         peers: Vec<WorkspacePeer>,
     },
+    /// v21: change how the daemon streams updates for an already-subscribed
+    /// `session` (`Raw`, `StateSync`, or `StatusOnly`). No reply.
+    SetStreamMode {
+        session: SessionId,
+        mode: StreamMode,
+    },
+    /// v21: configure connection-level wire compression, snapshot image
+    /// deferral, and stable client-generated input-dedup lineage ID. When
+    /// `compression` changes, the daemon acknowledges the transition in-band
+    /// with `ServerMsg::StreamPolicy` at the exact stream boundary where the
+    /// new compression takes effect.
+    SetStreamPolicy {
+        compression: CompressionMode,
+        defer_images: bool,
+        lineage: [u8; 16],
+    },
+    /// v21: sequenced input with repeat/release/urgent metadata so the daemon
+    /// can deduplicate replayed keystrokes, send `ServerMsg::InputAck` after
+    /// echo settles, prioritize urgent interrupts over queued repeats, and
+    /// release held Kitty keys on disconnect or eviction.
+    InputV2 {
+        session: SessionId,
+        seq: u64,
+        flags: InputFlags,
+        key_id: Option<u32>,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
+    /// v21: subscribe to `session` in `mode`, resuming incrementally from
+    /// `(last_epoch, last_generation)` when the session's current epoch matches.
+    /// Replies with `ServerMsg::Resumed` (minimal cumulative `ScreenPatch`)
+    /// when `last_epoch` matches and `mode != StreamMode::Raw`, or falls back
+    /// to `ServerMsg::Attached`.
+    AttachResume {
+        req: ReqId,
+        session: SessionId,
+        size: WinSize,
+        opts: StreamOpts,
+        mode: StreamMode,
+        last_epoch: u64,
+        last_generation: u64,
+    },
+    /// v21: acknowledge that the client has applied `ScreenPatch` up to
+    /// `(epoch, generation)` for `session`. Drives StateSync pacing and allows
+    /// the daemon to trim older dirty-row history.
+    StateAck {
+        session: SessionId,
+        epoch: u64,
+        generation: u64,
+    },
+    /// v21: immediately evict an earlier connection identified by `token`
+    /// (from `ServerMsg::ConnectionToken`), dropping its subscriptions, size
+    /// control, and releasing any held Kitty keys without waiting for
+    /// `SILENT_AFTER`. No reply.
+    EvictConnection {
+        token: [u8; 16],
+    },
+    /// v21: subscribe to push `ServerMsg::SessionsChanged` updates covering
+    /// all sessions on the host (including unattached ones), replacing
+    /// periodic `ListSessions` polling. No reply.
+    WatchSessions {
+        enabled: bool,
+    },
+}
+
+/// v21: how the daemon delivers updates for a subscribed session.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum StreamMode {
+    /// Raw PTY byte stream (`Output` + `Resync`). Default for local/direct
+    /// connections and v20 peers.
+    #[default]
+    Raw,
+    /// Periodic cumulative semantic screen diffs (`ScreenPatch`) plus
+    /// out-of-band `TermEvent`s.
+    StateSync,
+    /// Zero screen bytes: only lightweight metadata (`Process`, `Cwd`,
+    /// `Exited`, `SizeControl`, `TermEvent`) for hidden/background tabs.
+    StatusOnly,
+}
+
+/// v21: connection-level wire compression policy.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum CompressionMode {
+    /// Uncompressed frames (default for local/WSL direct links).
+    #[default]
+    None,
+    /// One-shot zstd on snapshots, history, and file transfers (v11 behavior).
+    Snapshots,
+    /// Continuous streaming zstd across outbound frames after lane scheduling
+    /// with a sliding dictionary of `1 << window_log` bytes (clamped to
+    /// `14..=17` by the daemon, default `16` = 64 KiB).
+    Stream { window_log: u8 },
+}
+
+/// v21: per-input metadata flags for `ClientMsg::InputV2`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct InputFlags(pub u8);
+
+impl InputFlags {
+    pub const NONE: Self = Self(0);
+    /// Key-repeat event (may be shed when the link is congested or an urgent
+    /// interrupt arrives).
+    pub const REPEAT: Self = Self(1 << 0);
+    /// Key-release event (never shed; clears held-key tracking on the daemon).
+    pub const RELEASE: Self = Self(1 << 1);
+    /// Urgent control input (e.g. Ctrl+C / Ctrl+Z): flushes queued repeats
+    /// ahead of it without discarding intentional typed input.
+    pub const URGENT: Self = Self(1 << 2);
+
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
+/// v21: OSC 133 semantic prompt classification on a terminal row.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum SemanticPromptKind {
+    #[default]
+    None,
+    Prompt,
+    Input,
+    Output,
+}
+
+/// v21: authoritative cursor position and appearance carried by `ScreenPatchData`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct CursorSnapshot {
+    pub row: u16,
+    pub col: u16,
+    pub visible: bool,
+    /// Encoded cursor shape (0=Block, 1=Underline, 2=Beam, 3=HollowBlock, 4=Hidden).
+    pub shape: u8,
+    pub blinking: bool,
+}
+
+/// v21: one changed viewport row inside a `ScreenPatchData`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RowPatch {
+    /// 0-indexed viewport row.
+    pub row: u16,
+    /// Whether this row soft-wraps into the next row (`WRAPLINE`).
+    pub wrap: bool,
+    /// OSC 133 semantic prompt mark on this row.
+    pub mark: SemanticPromptKind,
+    /// Canonical VT bytes rendering this row's cells from column 0 (SGR +
+    /// text + OSC 8 hyperlinks). The receiver clears trailing cells and sets
+    /// `wrap`/`mark` directly on the grid row.
+    #[serde(with = "serde_bytes")]
+    pub vt: Vec<u8>,
+}
+
+/// v21: cumulative semantic screen state diff from `base_generation` to `generation`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScreenPatchData {
+    /// Monotonic state epoch (bumped on resize, reflow, screen switch, or daemon restart).
+    pub epoch: u64,
+    /// Generation this patch applies on top of (`0` means full viewport replacement).
+    pub base_generation: u64,
+    /// Resulting generation after applying this patch.
+    pub generation: u64,
+    /// Grid dimensions for which this patch was generated.
+    pub cols: u16,
+    pub rows: u16,
+    /// Whether the alternate screen is active.
+    pub alt_screen: bool,
+    /// Host top-line number on the primary screen (for scrollback/LineMap).
+    pub top_line: u64,
+    /// Primary-screen lines scrolled up since `base_gen` (if `< rows`, the
+    /// client shifts its viewport up and pushes scrolled lines into scrollback
+    /// before applying `dirty_rows`).
+    pub scroll_up: u16,
+    /// Viewport rows that changed since `base_gen`.
+    pub dirty_rows: Vec<RowPatch>,
+    pub cursor: CursorSnapshot,
+    /// Active `TermMode` bitmask.
+    pub mode_bits: u32,
+    /// Active screen's kitty keyboard protocol flags.
+    pub kitty_flags: u8,
+    /// Primary screen's kitty keyboard flags (relevant while `alt_screen` is true).
+    pub primary_kitty_flags: u8,
+    /// Updated window title, if changed since `base_gen` (or on full patch).
+    pub title: Option<String>,
+    /// Optional supplemental VT (e.g. shell/status/git/image state updates).
+    #[serde(with = "serde_bytes")]
+    pub extra_vt: Vec<u8>,
+}
+
+/// v21: reliable out-of-band terminal event delivered in `StateSync` and
+/// `StatusOnly` modes where raw PTY bytes are not forwarded.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TermEventKind {
+    Bell,
+    Title(String),
+    Notification {
+        title: String,
+        body: String,
+    },
+    CommandFinished {
+        exit_code: Option<i32>,
+    },
+    CommandLine {
+        line: String,
+    },
+    ClipboardStore {
+        clipboard: u8,
+        #[serde(with = "serde_bytes")]
+        data: Vec<u8>,
+    },
+    /// Encoded OSC 7501 / OSC 9;4 status or OSC 7337 git branch VT sequence.
+    StatusVt(String),
 }
 
 /// Why the daemon sent `ServerMsg::TopLine`.
@@ -975,6 +1201,49 @@ pub enum ServerMsg {
         req: ReqId,
         path: String,
     },
+    /// v21: random 128-bit identity for this connection, sent immediately
+    /// after `Hello`. A reconnecting or hedged connection sends it back in
+    /// `ClientMsg::EvictConnection` to cleanly evict the old connection.
+    ConnectionToken {
+        token: [u8; 16],
+    },
+    /// v21: confirms a `ClientMsg::SetStreamPolicy` compression transition at
+    /// the exact wire boundary where the new mode begins.
+    StreamPolicy {
+        compression: CompressionMode,
+    },
+    /// v21: acknowledges input processed by `session`'s PTY up to `ack_seq`,
+    /// sent on `Lane::Session` after a short echo-coalescing window so
+    /// predictive echo and repeat gating know the daemon has handled the keys.
+    InputAck {
+        session: SessionId,
+        ack_seq: u64,
+    },
+    /// v21: incremental semantic screen diff for a `StateSync` subscriber.
+    ScreenPatch {
+        session: SessionId,
+        patch: ScreenPatchData,
+    },
+    /// v21: reply to `AttachResume` when the client's `(last_epoch, last_gen)`
+    /// matched the session's current epoch, carrying only the cumulative delta.
+    Resumed {
+        req: ReqId,
+        session: SessionId,
+        patch: ScreenPatchData,
+    },
+    /// v21: reliable out-of-band terminal event (bell, title, notification,
+    /// command finished, clipboard, agent status) delivered in `StateSync` and
+    /// `StatusOnly` modes.
+    TermEvent {
+        session: SessionId,
+        event: TermEventKind,
+    },
+    /// v21: pushed to connections that enabled `WatchSessions` whenever any
+    /// session on the host is created, exits, or changes title/cwd/process/size.
+    SessionsChanged {
+        seq: u64,
+        list: Vec<SessionInfo>,
+    },
 }
 
 impl ServerMsg {
@@ -998,6 +1267,7 @@ impl ServerMsg {
             | ServerMsg::Shared { req, .. }
             | ServerMsg::Platform { req, .. }
             | ServerMsg::Installed { req, .. }
+            | ServerMsg::Resumed { req, .. }
             | ServerMsg::History { req, .. }
             | ServerMsg::PathStat { req, .. }
             | ServerMsg::FileData { req, .. } => Some(*req),
@@ -1114,6 +1384,62 @@ mod tests {
         assert_eq!(postcard::to_allocvec(&ServerMsg::Installed { req: 1, path: String::new() }).unwrap()[0], 35);
         // v20 additions come after v19's.
         assert_eq!(postcard::to_allocvec(&ClientMsg::SetWorkspacePeers { req: 1, id: 1, peers: vec![] }).unwrap()[0], 45);
+        // v21 additions come after v20's.
+        assert_eq!(postcard::to_allocvec(&ClientMsg::SetStreamMode { session: 1, mode: StreamMode::StateSync }).unwrap()[0], 46);
+        assert_eq!(
+            postcard::to_allocvec(&ClientMsg::SetStreamPolicy {
+                compression: CompressionMode::Stream { window_log: 16 },
+                defer_images: true,
+                lineage: [0; 16],
+            })
+            .unwrap()[0],
+            47
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ClientMsg::InputV2 { session: 1, seq: 1, flags: InputFlags::NONE, key_id: None, data: vec![] }).unwrap()
+                [0],
+            48
+        );
+        assert_eq!(
+            postcard::to_allocvec(&ClientMsg::AttachResume {
+                req: 1,
+                session: 1,
+                size,
+                opts: StreamOpts::REMOTE,
+                mode: StreamMode::StateSync,
+                last_epoch: 1,
+                last_generation: 0,
+            })
+            .unwrap()[0],
+            49
+        );
+        assert_eq!(postcard::to_allocvec(&ClientMsg::StateAck { session: 1, epoch: 1, generation: 1 }).unwrap()[0], 50);
+        assert_eq!(postcard::to_allocvec(&ClientMsg::EvictConnection { token: [0; 16] }).unwrap()[0], 51);
+        assert_eq!(postcard::to_allocvec(&ClientMsg::WatchSessions { enabled: true }).unwrap()[0], 52);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::ConnectionToken { token: [0; 16] }).unwrap()[0], 36);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::StreamPolicy { compression: CompressionMode::None }).unwrap()[0], 37);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::InputAck { session: 1, ack_seq: 1 }).unwrap()[0], 38);
+        let empty_patch = ScreenPatchData {
+            epoch: 1,
+            base_generation: 0,
+            generation: 1,
+            cols: 80,
+            rows: 24,
+            alt_screen: false,
+            top_line: 0,
+            scroll_up: 0,
+            dirty_rows: vec![],
+            cursor: CursorSnapshot::default(),
+            mode_bits: 0,
+            kitty_flags: 0,
+            primary_kitty_flags: 0,
+            title: None,
+            extra_vt: vec![],
+        };
+        assert_eq!(postcard::to_allocvec(&ServerMsg::ScreenPatch { session: 1, patch: empty_patch.clone() }).unwrap()[0], 39);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::Resumed { req: 1, session: 1, patch: empty_patch }).unwrap()[0], 40);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::TermEvent { session: 1, event: TermEventKind::Bell }).unwrap()[0], 41);
+        assert_eq!(postcard::to_allocvec(&ServerMsg::SessionsChanged { seq: 1, list: vec![] }).unwrap()[0], 42);
     }
 
     #[test]

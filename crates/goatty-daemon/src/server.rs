@@ -7,7 +7,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -19,7 +19,7 @@ use goatty_proto::{HostInfo, SessionId, SessionInfo, WinSize};
 use goatty_shell::HostService;
 use goatty_term::pty::{Pty, PtyReader, ShellCommand};
 use goatty_term::{Palette, Terminal, TerminalChannels};
-use parking_lot::{Mutex, RwLock};
+use parking_lot::{Condvar, Mutex, RwLock};
 
 #[cfg(unix)]
 use crate::session::Pause;
@@ -56,6 +56,22 @@ pub(crate) struct Daemon {
     pub(crate) net: Mutex<Option<Arc<goatty_net::host::Host>>>,
     /// Every open connection, for dropping the silent ones (#13).
     pub(crate) conns: Mutex<HashMap<u64, Arc<crate::client::Liveness>>>,
+    /// v21: monotonic sequence for `ServerMsg::SessionsChanged`.
+    pub(crate) sessions_seq: AtomicU64,
+    /// v21: number of connections subscribed to `WatchSessions`. Zero on local
+    /// desktop, so session metadata changes cost one relaxed load.
+    pub(crate) sessions_watchers: AtomicUsize,
+    /// v21: coalesced dirty flag for the lazy session-watcher broadcaster.
+    pub(crate) sessions_dirty: AtomicBool,
+    /// v21: whether the lazy debounced `SessionsChanged` thread is running.
+    pub(crate) sessions_watcher_running: AtomicBool,
+    /// v21: total active `StreamMode::StateSync` subscribers across all sessions.
+    /// Zero on local desktop -> no scheduler thread is ever spawned.
+    pub(crate) state_sync_subs: AtomicUsize,
+    /// v21: whether the lazy daemon-wide `StateSync` scheduler thread is running.
+    pub(crate) state_sync_running: AtomicBool,
+    /// v21: wakes the `StateSync` scheduler when any tracked session changes.
+    pub(crate) state_sync_wake: (Mutex<bool>, Condvar),
     /// The listening socket is owned by systemd or launchd (socket activation),
     /// so `shutdown` must not unlink the socket path.
     #[cfg(unix)]
@@ -108,6 +124,13 @@ impl Daemon {
             admission: RwLock::new(()),
             net: Mutex::new(None),
             conns: Mutex::default(),
+            sessions_seq: AtomicU64::new(0),
+            sessions_watchers: AtomicUsize::new(0),
+            sessions_dirty: AtomicBool::new(false),
+            sessions_watcher_running: AtomicBool::new(false),
+            state_sync_subs: AtomicUsize::new(0),
+            state_sync_running: AtomicBool::new(false),
+            state_sync_wake: (Mutex::new(false), Condvar::new()),
             #[cfg(unix)]
             socket_activated: AtomicBool::new(false),
             resurrect,
@@ -210,13 +233,19 @@ impl Daemon {
             .or_else(|| initial_cwd.as_ref().map(|p| p.to_string_lossy().into_owned()));
         for _ in chans.ui.try_iter() {}
         let subs = Arc::new(Mutex::new(Vec::new()));
-        let cwd = Arc::new(CwdCoordinator::new(id, subs.clone(), init_cwd, proc_cwd));
+        let cwd = Arc::new(CwdCoordinator::new(id, subs.clone(), Arc::downgrade(self), init_cwd, proc_cwd));
         let session = Arc::new(Session {
             id,
+            daemon: Arc::downgrade(self),
             term,
             pty: Mutex::new(pty),
             input: Mutex::new(input),
             subs,
+            event_subs: AtomicUsize::new(0),
+            state_sync_subs: AtomicUsize::new(0),
+            state_dirty: AtomicBool::new(false),
+            state_tracker: Mutex::new(None),
+            sync_hold_since: Mutex::new(None),
             created_unix,
             process: Mutex::new(None),
             cwd,
@@ -236,6 +265,7 @@ impl Daemon {
             controller: Mutex::new(None),
             creator: Mutex::new(creator),
             exited: Mutex::new(None),
+            input_seqs: Mutex::default(),
         });
         if let Err(e) = session.watch_foreground() {
             log::warn!("session {id}: can't watch the foreground program: {e}");
@@ -250,6 +280,7 @@ impl Daemon {
         // command cannot run `sessions.remove(&id)` before `insert(id, ...)`
         // and leave a finished session stranded in `ListSessions`.
         self.sessions.lock().insert(id, session.clone());
+        self.mark_sessions_dirty();
         let rollback = || {
             self.sessions.lock().remove(&id);
             if let Some(pid) = managed_pid {
@@ -343,9 +374,131 @@ impl Daemon {
     /// Session `id` ended: the workspaces that listed it changed (and one no
     /// window shows may have ended with it).
     fn session_ended(&self, id: SessionId) {
+        self.mark_sessions_dirty();
         if self.with_workspaces(|w, alive| w.session_ended(id, alive)) {
             self.announce(Changes { list: true, layout: None });
         }
+    }
+
+    /// Note that some session's `SessionInfo` (create, exit, title, process,
+    /// cwd, size, attached count) changed. Zero-cost when no client watches.
+    pub(crate) fn mark_sessions_dirty(&self) {
+        if self.sessions_watchers.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        self.sessions_dirty.store(true, Ordering::Release);
+    }
+
+    /// Increment the `WatchSessions` subscriber count and lazily start the
+    /// debounced broadcaster thread if not already running.
+    pub(crate) fn add_session_watcher(self: &Arc<Self>) -> (u64, Vec<SessionInfo>) {
+        self.sessions_watchers.fetch_add(1, Ordering::AcqRel);
+        if !self.sessions_watcher_running.swap(true, Ordering::AcqRel) {
+            let weak = Arc::downgrade(self);
+            let _ = std::thread::Builder::new().name("sessions-watch".into()).spawn(move || {
+                loop {
+                    std::thread::sleep(Duration::from_millis(250));
+                    let Some(daemon) = weak.upgrade() else { return };
+                    if daemon.sessions_watchers.load(Ordering::Acquire) == 0 {
+                        daemon.sessions_watcher_running.store(false, Ordering::Release);
+                        // Recheck in case a watcher registered right before we cleared the flag.
+                        if daemon.sessions_watchers.load(Ordering::Acquire) > 0
+                            && !daemon.sessions_watcher_running.swap(true, Ordering::AcqRel)
+                        {
+                            continue;
+                        }
+                        return;
+                    }
+                    if daemon.sessions_dirty.swap(false, Ordering::AcqRel) {
+                        daemon.broadcast_sessions();
+                    }
+                }
+            });
+        }
+        let seq = self.sessions_seq.load(Ordering::Acquire);
+        (seq, self.list())
+    }
+
+    pub(crate) fn remove_session_watcher(&self) {
+        let _ = self.sessions_watchers.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+    }
+
+    /// Wake the lazy daemon-wide `StateSync` scheduler thread. Zero-cost when
+    /// no session has any `StateSync` subscribers.
+    pub(crate) fn wake_state_sync(&self) {
+        if self.state_sync_subs.load(Ordering::Relaxed) == 0 {
+            return;
+        }
+        let mut flag = self.state_sync_wake.0.lock();
+        if !*flag {
+            *flag = true;
+            self.state_sync_wake.1.notify_one();
+        }
+    }
+
+    /// Register a `StateSync` subscriber and lazily spawn the single
+    /// daemon-wide `state-sync` scheduler thread if not already running.
+    pub(crate) fn add_state_sync_sub(self: &Arc<Self>) {
+        self.state_sync_subs.fetch_add(1, Ordering::AcqRel);
+        if !self.state_sync_running.swap(true, Ordering::AcqRel) {
+            let weak = Arc::downgrade(self);
+            let _ = std::thread::Builder::new().name("state-sync".into()).spawn(move || {
+                state_sync_loop(weak);
+            });
+        }
+        self.wake_state_sync();
+    }
+
+    pub(crate) fn remove_state_sync_sub(&self) {
+        let _ = self.state_sync_subs.try_update(Ordering::AcqRel, Ordering::Acquire, |n| Some(n.saturating_sub(1)));
+        let mut flag = self.state_sync_wake.0.lock();
+        *flag = true;
+        self.state_sync_wake.1.notify_one();
+    }
+
+    fn broadcast_sessions(&self) {
+        let seq = self.sessions_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        let list = self.list();
+        let Ok(frame) = goatty_proto::encode(&goatty_proto::ServerMsg::SessionsChanged { seq, list }) else { return };
+        for live in self.conns.lock().values() {
+            if live.watches_sessions()
+                && let Some(tx) = live.writer.upgrade()
+            {
+                let _ = tx.send(crate::client::Outbound::from(frame.clone()));
+            }
+        }
+    }
+
+    /// Immediately evict an earlier connection matching `token` (for hedged
+    /// reconnects / stale-link takeover), atomically transferring its size
+    /// control to `requester` before tearing it down so a concurrent watcher
+    /// cannot steal control or resize sessions while `requester` resumes.
+    /// Returns any sessions whose control was transferred to `requester`.
+    pub(crate) fn evict_connection(&self, requester: u64, token: [u8; 16]) -> Vec<Arc<Session>> {
+        let evicted: Vec<(u64, Arc<crate::client::Liveness>)> = self
+            .conns
+            .lock()
+            .iter()
+            .filter(|&(&conn, live)| conn != requester && live.token == token)
+            .map(|(&conn, live)| (conn, live.clone()))
+            .collect();
+        if evicted.is_empty() {
+            return Vec::new();
+        }
+        let sessions: Vec<Arc<Session>> = self.sessions.lock().values().cloned().collect();
+        let mut transferred = Vec::new();
+        for (old_conn, _) in &evicted {
+            for s in &sessions {
+                if s.transfer_control(*old_conn, requester) {
+                    transferred.push(s.clone());
+                }
+            }
+        }
+        for (old_conn, live) in evicted {
+            log::info!("connection {old_conn}: evicted by connection {requester}");
+            live.evict();
+        }
+        transferred
     }
 
     /// Tell the connections what changed in the workspaces: a saved layout
@@ -445,6 +598,35 @@ fn bind(path: &Path) -> Result<(LocalListener, u64)> {
 #[cfg(windows)]
 fn bind(path: &Path) -> Result<LocalListener> {
     LocalListener::bind(path).with_context(|| format!("bind {}", path.display()))
+}
+
+fn state_sync_loop(weak: std::sync::Weak<Daemon>) {
+    loop {
+        let Some(daemon) = weak.upgrade() else { return };
+        if daemon.state_sync_subs.load(Ordering::Acquire) == 0 {
+            daemon.state_sync_running.store(false, Ordering::Release);
+            if daemon.state_sync_subs.load(Ordering::Acquire) > 0 && !daemon.state_sync_running.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            return;
+        }
+        let sessions: Vec<Arc<Session>> = {
+            let map = daemon.sessions.lock();
+            map.values().filter(|s| s.state_sync_subs.load(Ordering::Relaxed) > 0).cloned().collect()
+        };
+        let mut next_delay: Option<Duration> = None;
+        for s in sessions {
+            if let Some(d) = s.flush_state_sync() {
+                next_delay = Some(next_delay.map_or(d, |cur| cur.min(d)));
+            }
+        }
+        let wait = next_delay.unwrap_or(Duration::from_millis(250));
+        let mut flag = daemon.state_sync_wake.0.lock();
+        if !*flag {
+            let _ = daemon.state_sync_wake.1.wait_for(&mut flag, wait);
+        }
+        *flag = false;
+    }
 }
 
 fn accept_loop(daemon: Arc<Daemon>, listener: LocalListener) {
@@ -649,8 +831,23 @@ mod tests {
     use goatty_proto::{ServerMsg, StreamOpts, WinSize, read_msg};
 
     use super::Daemon;
+    use crate::client::{Outbound, Payload};
     use crate::flow::FlowControl;
     use crate::session::{SubConn, SubFeatures};
+
+    fn decode_outbound(out: Outbound) -> Option<ServerMsg> {
+        if out.stop {
+            return None;
+        }
+        match out.payload {
+            Payload::Frame(frame) => {
+                let mut slice: &[u8] = &frame;
+                Some(read_msg::<_, ServerMsg>(&mut slice).unwrap())
+            }
+            Payload::Encode { msg, .. } => Some(*msg),
+            Payload::Barrier | Payload::SetCompression(_) => None,
+        }
+    }
 
     const SIZE: WinSize = WinSize { cols: 80, rows: 24, cell_width: 8, cell_height: 16 };
 
@@ -692,11 +889,8 @@ mod tests {
         let mut saw_attached = false;
         let mut exit_code = None;
         for out in rx.try_iter() {
-            if out.stop {
-                continue;
-            }
-            let mut slice: &[u8] = &out.frame;
-            match read_msg::<_, ServerMsg>(&mut slice).unwrap() {
+            let Some(msg) = decode_outbound(out) else { continue };
+            match msg {
                 ServerMsg::Attached { req, session: sid, .. } => {
                     assert_eq!(req, 7);
                     assert_eq!(sid, session.id);
@@ -744,11 +938,7 @@ mod tests {
         // arrived exactly once with exit code 7 (no duplicates).
         let mut exited = Vec::new();
         for out in rx.try_iter() {
-            if out.stop {
-                continue;
-            }
-            let mut slice: &[u8] = &out.frame;
-            if let ServerMsg::Exited { session: sid, code } = read_msg::<_, ServerMsg>(&mut slice).unwrap() {
+            if let Some(ServerMsg::Exited { session: sid, code }) = decode_outbound(out) {
                 assert_eq!(sid, session.id);
                 exited.push(code);
             }

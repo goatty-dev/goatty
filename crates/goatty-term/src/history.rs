@@ -203,6 +203,7 @@ impl Terminal {
                 map.stale = false;
             }
             (_, None) => {
+                map.anchors.retain(|a| a.0 < top);
                 map.anchors.push((top, line));
                 map.stale = false;
             }

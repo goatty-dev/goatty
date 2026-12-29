@@ -43,6 +43,10 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(50);
 /// Minimum delivered bytes required to form a rate sample (filters out small
 /// interactive echoes and prompt updates).
 const MIN_SAMPLE_BYTES: u64 = 32 << 10;
+/// Maximum duration to accumulate a backpressured epoch before emitting a
+/// downward rate sample even when fewer than `MIN_SAMPLE_BYTES` arrived (e.g.
+/// ultra-slow 2G/3G links at 5–15 KB/s).
+const MAX_SAMPLE_DURATION: Duration = Duration::from_secs(2);
 /// Floor on `Starting` net transmission time to prevent division-by-zero spikes.
 const MIN_RATE_TIME: Duration = Duration::from_micros(200);
 /// Floor on `Streaming` interval to avoid Ack-bunching spikes on short tails.
@@ -121,6 +125,7 @@ struct EpochSample {
     uncompressed: u64,
     total: u64,
     elapsed: Duration,
+    timed_out: bool,
     allow_up: bool,
     allow_down: bool,
     lagged: bool,
@@ -316,9 +321,10 @@ impl Estimator {
 
     fn apply_epoch(&mut self, s: EpochSample, now: Instant) {
         let secs = s.elapsed.as_secs_f64();
+        let allow_small_down = s.allow_down && s.timed_out && s.total > 0;
         if s.uncompressed == s.total {
-            if s.total >= MIN_SAMPLE_BYTES {
-                self.apply_sample(s.total as f64 / secs, s.allow_up, s.allow_down, s.lagged, now);
+            if s.total >= MIN_SAMPLE_BYTES || allow_small_down {
+                self.apply_sample(s.total as f64 / secs, s.allow_up && s.total >= MIN_SAMPLE_BYTES, s.allow_down, s.lagged, now);
             }
             return;
         }
@@ -330,7 +336,7 @@ impl Estimator {
         if s.allow_up && s.uncompressed >= MIN_SAMPLE_BYTES {
             self.apply_sample(s.uncompressed as f64 / secs, true, false, false, now);
         }
-        if s.allow_down && s.total >= MIN_SAMPLE_BYTES {
+        if s.allow_down && (s.total >= MIN_SAMPLE_BYTES || allow_small_down) {
             self.apply_sample(s.total as f64 / secs, false, true, s.lagged, now);
         }
     }
@@ -347,7 +353,8 @@ impl Estimator {
                 lagged |= sub_lagged;
                 let raw = now.saturating_duration_since(started_at);
                 let sustained = raw >= SAMPLE_INTERVAL;
-                if !drained && !sustained {
+                let ready = sustained && (total >= MIN_SAMPLE_BYTES || raw >= MAX_SAMPLE_DURATION);
+                if !drained && !ready {
                     self.phase = Phase::Starting { started_at, uncompressed, total, peak_in_flight, lagged };
                     self.advance_up_epoch(uncompressed_delta, false, false, now);
                     return self.take_notification();
@@ -357,7 +364,7 @@ impl Estimator {
                 } else {
                     Phase::Streaming { epoch_at: now, uncompressed: 0, total: 0, peak_in_flight: self.in_flight, lagged: sub_lagged }
                 };
-                if total >= MIN_SAMPLE_BYTES {
+                if total >= MIN_SAMPLE_BYTES || (raw >= MAX_SAMPLE_DURATION && total > 0) {
                     let min_rtt = self.effective_min_rtt(now);
                     if let Some(rtt) = min_rtt
                         && raw < rtt
@@ -376,13 +383,21 @@ impl Estimator {
                             }
                         } else {
                             self.apply_epoch(
-                                EpochSample { uncompressed, total, elapsed: net, allow_up: sustained, allow_down: backpressured, lagged },
+                                EpochSample {
+                                    uncompressed,
+                                    total,
+                                    elapsed: net,
+                                    timed_out: raw >= MAX_SAMPLE_DURATION,
+                                    allow_up: sustained,
+                                    allow_down: backpressured,
+                                    lagged,
+                                },
                                 now,
                             );
                         }
                     }
                 }
-                self.advance_up_epoch(uncompressed_delta, drained, sustained, now);
+                self.advance_up_epoch(uncompressed_delta, drained, ready, now);
                 self.take_notification()
             }
             Phase::Streaming { epoch_at, mut uncompressed, mut total, peak_in_flight, mut lagged } => {
@@ -391,7 +406,8 @@ impl Estimator {
                 lagged |= sub_lagged;
                 let dt = now.saturating_duration_since(epoch_at);
                 let sustained = dt >= SAMPLE_INTERVAL;
-                if !drained && !sustained {
+                let ready = sustained && (total >= MIN_SAMPLE_BYTES || dt >= MAX_SAMPLE_DURATION);
+                if !drained && !ready {
                     self.phase = Phase::Streaming { epoch_at, uncompressed, total, peak_in_flight, lagged };
                     self.advance_up_epoch(uncompressed_delta, false, false, now);
                     return self.take_notification();
@@ -401,14 +417,22 @@ impl Estimator {
                 } else {
                     Phase::Streaming { epoch_at: now, uncompressed: 0, total: 0, peak_in_flight: self.in_flight, lagged: sub_lagged }
                 };
-                if total >= MIN_SAMPLE_BYTES && dt >= MIN_STREAMING_TIME {
+                if (total >= MIN_SAMPLE_BYTES || (dt >= MAX_SAMPLE_DURATION && total > 0)) && dt >= MIN_STREAMING_TIME {
                     let backpressured = lagged || peak_in_flight >= self.window / 2;
                     self.apply_epoch(
-                        EpochSample { uncompressed, total, elapsed: dt, allow_up: sustained, allow_down: backpressured, lagged },
+                        EpochSample {
+                            uncompressed,
+                            total,
+                            elapsed: dt,
+                            timed_out: dt >= MAX_SAMPLE_DURATION,
+                            allow_up: sustained,
+                            allow_down: backpressured,
+                            lagged,
+                        },
                         now,
                     );
                 }
-                self.advance_up_epoch(uncompressed_delta, drained, sustained, now);
+                self.advance_up_epoch(uncompressed_delta, drained, ready, now);
                 self.take_notification()
             }
         }
@@ -786,5 +810,68 @@ mod tests {
         fc2.on_rtt_at(2_000, t0);
         fc2.on_rtt_at(60_000, t0 + Duration::from_secs(40));
         assert_eq!(fc2.state.lock().effective_min_rtt(t0 + Duration::from_secs(110)), None);
+    }
+
+    #[test]
+    fn slow_tui_small_frames_shrink_window_promptly() {
+        // Regression test for M1: 31 KB/s (250 kbps 3G), 400 ms RTT, small 4 KiB
+        // TUI frames acked individually every ~132 ms (never reaching 32 KiB in
+        // a single 50 ms epoch). The estimator must accumulate across epochs and
+        // shrink from 256 KiB down to 64 KiB instead of staying stuck at 256 KiB.
+        let fc = configured(256 * KIB, 64 * KIB);
+        let t0 = Instant::now();
+        fc.on_rtt_at(400_000, t0);
+
+        // Fill initial 256 KiB window.
+        fc.on_send_at(256 * KIB, t0);
+        let mut t = t0 + Duration::from_millis(400);
+        for _ in 0..24 {
+            t += Duration::from_millis(132); // 4 KiB / 132 ms ≈ 31 KB/s
+            fc.on_ack_at(4 * KIB, 0, true, t);
+            fc.on_send_at(4 * KIB, t);
+        }
+        assert_eq!(fc.window(), 64 * KIB, "31 KB/s small TUI frames must shrink window to 64 KiB floor");
+    }
+
+    #[test]
+    fn ultra_slow_link_shrinks_within_max_sample_duration() {
+        // 5 KB/s link: fewer than 32 KiB arrive even over 2 seconds.
+        let fc = configured(256 * KIB, 64 * KIB);
+        let t0 = Instant::now();
+        fc.on_rtt_at(400_000, t0);
+
+        fc.on_send_at(256 * KIB, t0);
+        let mut t = t0 + Duration::from_millis(400);
+        for _ in 0..12 {
+            t += Duration::from_millis(200); // 1 KiB / 200 ms ≈ 5 KB/s
+            fc.on_ack_at(KIB, 0, true, t);
+            fc.on_send_at(KIB, t);
+        }
+        assert_eq!(fc.window(), 64 * KIB, "5 KB/s link must shrink within MAX_SAMPLE_DURATION");
+    }
+
+    #[test]
+    fn link_recovers_after_shrinking_to_floor() {
+        let fc = configured(256 * KIB, 64 * KIB);
+        let t0 = Instant::now();
+        fc.on_rtt_at(400_000, t0);
+
+        // Shrink on 31 KB/s 3G.
+        fc.on_send_at(256 * KIB, t0);
+        let mut t = t0 + Duration::from_millis(400);
+        for _ in 0..24 {
+            t += Duration::from_millis(132);
+            fc.on_ack_at(4 * KIB, 0, true, t);
+        }
+        assert_eq!(fc.window(), 64 * KIB);
+
+        // Link moves to fast 50 MB/s Wi-Fi; window must recover cleanly.
+        fc.on_rtt_at(2_000, t);
+        for _ in 0..400 {
+            fc.on_send_at(32 * KIB, t);
+            t += Duration::from_micros(640); // ~50 MB/s
+            fc.on_ack_at(32 * KIB, 0, false, t);
+        }
+        assert!(fc.window() >= 2 * MIB, "recovered fast link should ramp up, got {} KiB", fc.window() / KIB);
     }
 }

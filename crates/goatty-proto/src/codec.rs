@@ -1,6 +1,6 @@
 //! Framing: `u32` little-endian length prefix + postcard body.
 
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +58,86 @@ impl crate::ServerMsg {
     }
 }
 
+/// Default streaming zstd window log (`1 << 16` = 64 KiB sliding dictionary).
+pub const STREAM_ZSTD_WINDOW_LOG: u8 = 16;
+/// Allowed bounds for `CompressionMode::Stream { window_log }` (16 KiB .. 128 KiB).
+pub const STREAM_ZSTD_MIN_WINDOW_LOG: u8 = 14;
+pub const STREAM_ZSTD_MAX_WINDOW_LOG: u8 = 17;
+/// Fast streaming zstd compression level (minimizes CPU latency per tick while
+/// preserving 3–5× compression over repetitive VT/ScreenPatch frames).
+pub const STREAM_ZSTD_LEVEL: i32 = 1;
+
+/// Clamp a requested streaming zstd `window_log` into safe memory bounds.
+pub const fn clamp_window_log(window_log: u8) -> u8 {
+    if window_log < STREAM_ZSTD_MIN_WINDOW_LOG {
+        STREAM_ZSTD_MIN_WINDOW_LOG
+    } else if window_log > STREAM_ZSTD_MAX_WINDOW_LOG {
+        STREAM_ZSTD_MAX_WINDOW_LOG
+    } else {
+        window_log
+    }
+}
+
+/// Continuous streaming zstd encoder wrapping an arbitrary `Write` sink.
+/// Shares one sliding dictionary across frames; call [`Write::flush`] on idle
+/// so zstd emits a complete decompressible block immediately.
+pub struct StreamEncoder<W: Write> {
+    inner: zstd::stream::write::Encoder<'static, W>,
+}
+
+impl<W: Write> StreamEncoder<W> {
+    pub fn new(writer: W, window_log: u8) -> io::Result<Self> {
+        let mut enc = zstd::stream::write::Encoder::new(writer, STREAM_ZSTD_LEVEL)?;
+        enc.window_log(u32::from(clamp_window_log(window_log)))?;
+        Ok(Self { inner: enc })
+    }
+
+    /// Finish the zstd stream (writing its frame epilogue and flushing) and
+    /// return the underlying writer.
+    pub fn finish(self) -> io::Result<W> {
+        let mut w = self.inner.finish()?;
+        w.flush()?;
+        Ok(w)
+    }
+}
+
+impl<W: Write> Write for StreamEncoder<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// Continuous streaming zstd decoder wrapping an existing `BufRead` reader
+/// without adding a second buffer layer.
+pub struct StreamDecoder<R: BufRead> {
+    inner: zstd::stream::read::Decoder<'static, R>,
+}
+
+impl<R: BufRead> StreamDecoder<R> {
+    pub fn with_buffer(reader: R) -> io::Result<Self> {
+        let dec = zstd::stream::read::Decoder::with_buffer(reader)?;
+        Ok(Self { inner: dec })
+    }
+
+    pub fn get_ref(&self) -> &R {
+        self.inner.get_ref()
+    }
+
+    pub fn finish(self) -> R {
+        self.inner.finish()
+    }
+}
+
+impl<R: BufRead> Read for StreamDecoder<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
 /// Encode and write one message (no flush; callers decide batching).
 pub fn write_msg<W: Write, M: Serialize>(w: &mut W, msg: &M) -> io::Result<()> {
     w.write_all(&encode(msg)?)
@@ -111,5 +191,75 @@ mod tests {
         // serde_bytes: a 64 KiB chunk costs only a few bytes of header.
         let f = encode(&ServerMsg::Output { session: 1, data: vec![b'x'; 65536] }).unwrap();
         assert!(f.len() < 65536 + 12, "{}", f.len());
+    }
+
+    #[test]
+    fn streaming_zstd_compresses_repeated_small_frames_and_flushes_immediately() {
+        let mut wire = Vec::new();
+        {
+            let mut enc = StreamEncoder::new(&mut wire, STREAM_ZSTD_WINDOW_LOG).unwrap();
+            for i in 0..40 {
+                let msg = ServerMsg::Output {
+                    session: 1,
+                    data: format!("\x1b[32mspinner frame {i:02} — shared status line text\x1b[0m").into_bytes(),
+                };
+                enc.write_all(&encode(&msg).unwrap()).unwrap();
+                enc.flush().unwrap();
+            }
+            let _ = enc.finish().unwrap();
+        }
+        // Raw size is ~2600 bytes; streaming zstd with shared dictionary should
+        // crush it well below 600 bytes.
+        assert!(wire.len() < 700, "expected strong dictionary compression, got {} bytes", wire.len());
+
+        let mut dec = StreamDecoder::with_buffer(io::BufReader::new(&wire[..])).unwrap();
+        for i in 0..40 {
+            let msg: ServerMsg = read_msg(&mut dec).unwrap();
+            let expected = format!("\x1b[32mspinner frame {i:02} — shared status line text\x1b[0m").into_bytes();
+            assert!(matches!(msg, ServerMsg::Output { session: 1, data } if data == expected));
+        }
+    }
+
+    #[test]
+    fn streaming_zstd_transitions_stream_to_stream_and_stream_to_plain_preserve_bytes() {
+        use crate::CompressionMode;
+        // Pin exact in-band transition semantics: Plain -> Stream(16) -> Stream(15) -> Snapshots (plain),
+        // even when all bytes are concatenated in a single buffer read ahead by `BufReader`.
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&encode(&ServerMsg::StreamPolicy { compression: CompressionMode::Stream { window_log: 16 } }).unwrap());
+        {
+            let mut enc1 = StreamEncoder::new(&mut wire, 16).unwrap();
+            enc1.write_all(&encode(&ServerMsg::Output { session: 1, data: b"inside-stream-1".to_vec() }).unwrap()).unwrap();
+            enc1.write_all(&encode(&ServerMsg::StreamPolicy { compression: CompressionMode::Stream { window_log: 15 } }).unwrap()).unwrap();
+            let _ = enc1.finish().unwrap();
+        }
+        {
+            let mut enc2 = StreamEncoder::new(&mut wire, 15).unwrap();
+            enc2.write_all(&encode(&ServerMsg::Output { session: 1, data: b"inside-stream-2".to_vec() }).unwrap()).unwrap();
+            enc2.write_all(&encode(&ServerMsg::StreamPolicy { compression: CompressionMode::Snapshots }).unwrap()).unwrap();
+            let _ = enc2.finish().unwrap();
+        }
+        wire.extend_from_slice(&encode(&ServerMsg::Output { session: 1, data: b"back-to-plain".to_vec() }).unwrap());
+
+        let mut raw = io::BufReader::with_capacity(64 << 10, &wire[..]);
+        assert!(matches!(
+            read_msg::<_, ServerMsg>(&mut raw).unwrap(),
+            ServerMsg::StreamPolicy { compression: CompressionMode::Stream { window_log: 16 } }
+        ));
+        let mut dec1 = StreamDecoder::with_buffer(raw).unwrap();
+        assert!(matches!(read_msg::<_, ServerMsg>(&mut dec1).unwrap(), ServerMsg::Output { data, .. } if data == b"inside-stream-1"));
+        assert!(matches!(
+            read_msg::<_, ServerMsg>(&mut dec1).unwrap(),
+            ServerMsg::StreamPolicy { compression: CompressionMode::Stream { window_log: 15 } }
+        ));
+        let raw = dec1.finish();
+        let mut dec2 = StreamDecoder::with_buffer(raw).unwrap();
+        assert!(matches!(read_msg::<_, ServerMsg>(&mut dec2).unwrap(), ServerMsg::Output { data, .. } if data == b"inside-stream-2"));
+        assert!(matches!(
+            read_msg::<_, ServerMsg>(&mut dec2).unwrap(),
+            ServerMsg::StreamPolicy { compression: CompressionMode::Snapshots }
+        ));
+        let mut raw = dec2.finish();
+        assert!(matches!(read_msg::<_, ServerMsg>(&mut raw).unwrap(), ServerMsg::Output { data, .. } if data == b"back-to-plain"));
     }
 }

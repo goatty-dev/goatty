@@ -201,6 +201,71 @@ impl Terminal {
         t.default_cursor_shape = shape;
     }
 
+    /// Whether the application currently holds a synchronized output batch
+    /// (DEC mode 2026). Used by `StateSync` to avoid tearing mid-frame.
+    pub fn synchronized_output(&self) -> bool {
+        let mut t = self.inner.term.lock();
+        if t.synchronized_output() {
+            if t.sync_update_expired(rio_vt::time::Instant::now()) {
+                t.end_sync_update();
+                return false;
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Compact fingerprint of the active screen's inline image state (Kitty
+    /// direct/virtual placements + sixel/iTerm2 atlas placements + store
+    /// generation). Returns `0` when no images are active on the current screen
+    /// so `StateSync` detects image additions, moves, and removals in O(1) for
+    /// text-only panes.
+    pub fn graphics_fingerprint(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let t = self.inner.term.lock();
+        let g = &t.graphics;
+        if g.kitty_placements.is_empty() && g.kitty_virtual_placements.is_empty() && g.atlas_placements.is_empty() {
+            return 0;
+        }
+        let store_gen = self.inner.images.lock().generation();
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        store_gen.hash(&mut h);
+        g.kitty_images.len().hash(&mut h);
+        g.kitty_placements.len().hash(&mut h);
+        let mut kitty_keys: Vec<_> = g.kitty_placements.keys().copied().collect();
+        kitty_keys.sort_unstable();
+        for key in kitty_keys {
+            if let Some(p) = g.kitty_placements.get(&key) {
+                key.hash(&mut h);
+                p.dest_row.hash(&mut h);
+                p.dest_col.hash(&mut h);
+                p.requested_columns.hash(&mut h);
+                p.rows.hash(&mut h);
+                p.z_index.hash(&mut h);
+            }
+        }
+        g.kitty_virtual_placements.len().hash(&mut h);
+        let mut virt_keys: Vec<_> = g.kitty_virtual_placements.keys().copied().collect();
+        virt_keys.sort_unstable();
+        for key in virt_keys {
+            if let Some(v) = g.kitty_virtual_placements.get(&key) {
+                key.hash(&mut h);
+                v.columns.hash(&mut h);
+                v.rows.hash(&mut h);
+            }
+        }
+        g.atlas_placements.len().hash(&mut h);
+        for p in &g.atlas_placements {
+            p.image_key.hash(&mut h);
+            p.abs_row.hash(&mut h);
+            p.col.hash(&mut h);
+            p.columns.hash(&mut h);
+            p.rows.hash(&mut h);
+        }
+        let fp = h.finish();
+        if fp == 0 { 1 } else { fp }
+    }
+
     /// Feed raw PTY output. Returns `true` if a redraw should be scheduled
     /// (false while the application holds a synchronized update, mode 2026).
     pub fn feed(&self, bytes: &[u8]) -> bool {

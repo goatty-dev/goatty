@@ -108,10 +108,18 @@ pub struct FrameImage {
 #[derive(Default)]
 pub(crate) struct Store {
     images: HashMap<u64, Arc<Image>>,
+    generation: u64,
 }
 
 impl Store {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) fn apply(&mut self, queues: UpdateQueues) {
+        if !queues.remove_queue.is_empty() || !queues.pending_images.is_empty() || !queues.pending.is_empty() {
+            self.generation = self.generation.wrapping_add(1);
+        }
         // Removals first: a retransmitted image is dropped and queued again
         // in the same batch.
         for key in queues.remove_queue {

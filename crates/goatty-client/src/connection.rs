@@ -1,18 +1,18 @@
 //! [`Connection`]: a reconnecting, multiplexed link to one goattyd.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufRead, BufWriter, Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use goatty_proto::{
-    ClientMsg, FLOW_CONTROL_SINCE, FileDiff, Frame, GenerationInfo, HISTORY_SINCE, HostInfo, INSTALL_CHUNK, INSTALL_SINCE, NET_SINCE,
-    PROTOCOL_VERSION, REMOTE_FILES_SINCE, RUN_SINCE, RemotePathInfo, ReqId, SHARED_SINCE, SHELL_SINCE, SIZE_CONTROL_SINCE, SaveOutcome,
-    ServerMsg, SessionId, SessionInfo, StreamOpts, ViewId, WinSize, WorkspaceId, WorkspaceInfo, WorkspaceLayout, WorkspacePeer,
-    WorkspaceUid, encode, read_msg,
+    ClientMsg, CompressionMode, FLOW_CONTROL_SINCE, FileDiff, Frame, GenerationInfo, HISTORY_SINCE, HostInfo, INSTALL_CHUNK, INSTALL_SINCE,
+    InputFlags, LOW_NET_SINCE, NET_SINCE, PROTOCOL_VERSION, REMOTE_FILES_SINCE, RUN_SINCE, RemotePathInfo, ReqId, SHARED_SINCE,
+    SHELL_SINCE, SIZE_CONTROL_SINCE, SaveOutcome, ServerMsg, SessionId, SessionInfo, StreamDecoder, StreamMode, StreamOpts, ViewId,
+    WinSize, WorkspaceId, WorkspaceInfo, WorkspaceLayout, WorkspacePeer, WorkspaceUid, clamp_window_log, encode, read_msg,
 };
 use parking_lot::Mutex;
 
@@ -31,9 +31,162 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub const PLUGIN_TIMEOUT: Duration = Duration::from_secs(600);
 const HEARTBEAT: Duration = Duration::from_secs(5);
 const DEAD_AFTER: Duration = Duration::from_secs(20);
+/// Per-chunk timeout for `InstallDaemon` uploads (covers 3G links at ~31 KB/s).
+const INSTALL_PART_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long [`Connection::drop`] waits for the writer thread to flush queued
 /// frames before tearing down the transport.
 const WRITER_CLOSE_TIMEOUT: Duration = Duration::from_millis(250);
+/// Max unacknowledged non-repeat typed input buffered per session across a
+/// cellular blackout for automatic exactly-once replay on reconnect.
+const MAX_BUFFERED_INPUT_BYTES: usize = 64 << 10;
+/// Minimum stall threshold before freezing held-key repeats when an earlier
+/// input hasn't been acknowledged yet.
+const REPEAT_OVERDUE_FLOOR: Duration = Duration::from_millis(250);
+/// Default assumed key-repeat interval (~30 Hz) before repeats are observed.
+const DEFAULT_REPEAT_INTERVAL_MS: f64 = 33.0;
+/// Foreground silence threshold floor before launching a hedged reconnect probe.
+const HEDGE_MIN_SILENCE: Duration = Duration::from_millis(2500);
+/// Foreground silence threshold ceiling before launching a hedged reconnect probe.
+const HEDGE_MAX_SILENCE: Duration = Duration::from_secs(6);
+
+#[derive(Clone)]
+struct BufferedInput {
+    seq: u64,
+    sent_at: Instant,
+    flags: InputFlags,
+    key_id: Option<u32>,
+    data: Vec<u8>,
+}
+
+/// Outcome of admitting a v21 input chunk through [`InputState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdmitResult {
+    /// Admitted and link is online+linked: send immediately with `seq`.
+    Send(u64),
+    /// Admitted while offline/reattaching: kept in replay queue until linked.
+    Buffer(u64),
+    /// `REPEAT` dropped by the sticky-key / stall gate.
+    Shed,
+    /// Offline buffer at 64 KiB cap: refused so earlier typed text is never truncated (H6).
+    BufferFull,
+}
+
+struct InputState {
+    unacked: VecDeque<BufferedInput>,
+    unacked_bytes: usize,
+    last_repeat_at: Option<Instant>,
+    repeat_interval_ms: f64,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self { unacked: VecDeque::new(), unacked_bytes: 0, last_repeat_at: None, repeat_interval_ms: DEFAULT_REPEAT_INTERVAL_MS }
+    }
+}
+
+/// Daemon delays `InputAck` by 50 ms so it lands behind echo (`ECHO_ACK_DELAY`);
+/// include this in the client's repeat budget so fast LAN links never drop
+/// healthy repeats (M-g).
+const DAEMON_ECHO_ACK_DELAY_MS: f64 = 50.0;
+const DAEMON_ECHO_ACK_DELAY: Duration = Duration::from_millis(50);
+
+impl InputState {
+    /// Decide whether to admit `flags` input at `now` given `online`
+    /// (`connected && pane.linked`) and `srtt`. Allocates `seq` from the
+    /// connection-wide monotonic `next_seq` so re-attaching a session on the
+    /// same connection never resets `seq` (C3).
+    #[allow(clippy::too_many_arguments)]
+    fn admit(
+        &mut self,
+        next_seq: &AtomicU64,
+        data: &[u8],
+        flags: InputFlags,
+        key_id: Option<u32>,
+        online: bool,
+        srtt: Duration,
+        now: Instant,
+    ) -> AdmitResult {
+        let is_repeat = flags.contains(InputFlags::REPEAT);
+        if is_repeat {
+            if !online {
+                return AdmitResult::Shed;
+            }
+            if let Some(prev) = self.last_repeat_at {
+                let dt_ms = now.saturating_duration_since(prev).as_secs_f64() * 1000.0;
+                if (5.0..=500.0).contains(&dt_ms) {
+                    self.repeat_interval_ms = self.repeat_interval_ms * 0.75 + dt_ms * 0.25;
+                }
+            }
+            self.last_repeat_at = Some(now);
+            // Freeze repeats immediately if the oldest unacked input is overdue.
+            let overdue_limit = (srtt + DAEMON_ECHO_ACK_DELAY).saturating_mul(2).max(REPEAT_OVERDUE_FLOOR);
+            if let Some(oldest) = self.unacked.front()
+                && now.saturating_duration_since(oldest.sent_at) > overdue_limit
+            {
+                return AdmitResult::Shed;
+            }
+            // RTT-aware cap accounting for daemon's 50 ms echo-ack delay (M-g).
+            let effective_rtt_ms = (srtt.as_secs_f64() * 1000.0).max(1.0) + DAEMON_ECHO_ACK_DELAY_MS;
+            let cap = ((effective_rtt_ms / self.repeat_interval_ms.max(5.0)).ceil() as usize).clamp(4, 24) + 2;
+            let in_flight_repeats = self.unacked.iter().filter(|e| e.flags.contains(InputFlags::REPEAT)).count();
+            if in_flight_repeats >= cap {
+                return AdmitResult::Shed;
+            }
+        } else {
+            self.last_repeat_at = None;
+            if flags.contains(InputFlags::URGENT) {
+                // Urgent interrupt sheds only queued repeats, never typed text.
+                self.unacked.retain(|e| !e.flags.contains(InputFlags::REPEAT));
+                self.recompute_bytes();
+            }
+        }
+
+        // Enforce 64 KiB cap without EVER dropping earlier typed text from the
+        // front (H6): when offline, refuse new input once full so an in-flight
+        // command prefix is never truncated; when online, send oversized pastes
+        // directly without evicting earlier unacked entries.
+        let fits_replay = self.unacked_bytes.saturating_add(data.len()) <= MAX_BUFFERED_INPUT_BYTES;
+        if !is_repeat && !online && !fits_replay {
+            return AdmitResult::BufferFull;
+        }
+
+        let seq = next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        if is_repeat || fits_replay {
+            self.unacked_bytes = self.unacked_bytes.saturating_add(data.len());
+            self.unacked.push_back(BufferedInput { seq, sent_at: now, flags, key_id, data: data.to_vec() });
+        }
+        if online { AdmitResult::Send(seq) } else { AdmitResult::Buffer(seq) }
+    }
+
+    fn on_ack(&mut self, ack_seq: u64) {
+        while self.unacked.front().is_some_and(|e| e.seq <= ack_seq) {
+            if let Some(e) = self.unacked.pop_front() {
+                self.unacked_bytes = self.unacked_bytes.saturating_sub(e.data.len());
+            }
+        }
+    }
+
+    /// Return all unacknowledged non-repeat entries for automatic exactly-once
+    /// replay after a reconnect (dropping any stale repeats from before the drop).
+    fn take_replay(&mut self, now: Instant) -> Vec<BufferedInput> {
+        self.unacked.retain(|e| !e.flags.contains(InputFlags::REPEAT));
+        self.recompute_bytes();
+        for e in &mut self.unacked {
+            e.sent_at = now;
+        }
+        self.unacked.iter().cloned().collect()
+    }
+
+    fn recompute_bytes(&mut self) {
+        self.unacked_bytes = self.unacked.iter().map(|e| e.data.len()).sum();
+    }
+}
+
+/// Callback invoked with `(received_bytes, sent_bytes)` on wire I/O.
+pub type ByteCounter = Arc<dyn Fn(usize, usize) + Send + Sync>;
+
+/// Callback invoked when the daemon pushes `ServerMsg::SessionsChanged`.
+pub type SessionsCallback = Arc<dyn Fn(u64, Vec<SessionInfo>) + Send + Sync>;
 
 /// A request was sent to `goattyd`, but the link dropped or timed out before a
 /// reply arrived. For state-changing requests, the daemon may still have applied
@@ -62,6 +215,13 @@ struct Pane {
     acked: u64,
     /// Last `SetPalette` colors, re-sent after a reattach.
     palette: Option<Vec<u32>>,
+    /// Active stream delivery mode (v21), re-sent after a reattach when not `Raw`.
+    mode: StreamMode,
+    /// v21 `StateSync` / stateless `AttachResume`: last applied `(epoch, generation)`.
+    last_epoch: u64,
+    last_generation: u64,
+    /// v21 sequenced input, repeat-gating, and blackout replay buffer.
+    input: InputState,
     /// Subscribed on the current link: false from a dropped link until the
     /// reattach's `Attached`.
     linked: bool,
@@ -157,6 +317,93 @@ struct View {
 
 type Reader = std::io::BufReader<Box<dyn Read + Send>>;
 
+/// Wraps the connection's buffered reader to record liveness on every chunk of
+/// bytes read (fixing M2: a slow multi-hundred-KB frame on 3G no longer trips
+/// `DEAD_AFTER` while actively arriving) and optionally report wire byte counts.
+struct TrackedReader {
+    inner: Reader,
+    shared: Arc<Shared>,
+}
+
+impl TrackedReader {
+    fn buffer_empty(&self) -> bool {
+        self.inner.buffer().is_empty()
+    }
+}
+
+impl Read for TrackedReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.shared.on_rx_bytes(n);
+        }
+        Ok(n)
+    }
+}
+
+impl BufRead for TrackedReader {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        let before = self.inner.buffer().len();
+        let buf = self.inner.fill_buf()?;
+        if before == 0 && !buf.is_empty() {
+            self.shared.on_rx_bytes(buf.len());
+        }
+        Ok(buf)
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.inner.consume(amt);
+    }
+}
+
+/// Reader supporting seamless in-band transitions between uncompressed and
+/// continuous streaming zstd at exact `ServerMsg::StreamPolicy` boundaries.
+enum StreamReader {
+    Plain(TrackedReader),
+    Zstd(StreamDecoder<TrackedReader>),
+}
+
+impl StreamReader {
+    fn buffer_empty(&self) -> bool {
+        match self {
+            Self::Plain(r) => r.buffer_empty(),
+            Self::Zstd(d) => d.get_ref().buffer_empty(),
+        }
+    }
+
+    fn switch(self, mode: CompressionMode) -> std::io::Result<Self> {
+        let raw = match self {
+            Self::Plain(r) => r,
+            Self::Zstd(d) => d.finish(),
+        };
+        match mode {
+            CompressionMode::Stream { .. } => Ok(Self::Zstd(StreamDecoder::with_buffer(raw)?)),
+            CompressionMode::None | CompressionMode::Snapshots => Ok(Self::Plain(raw)),
+        }
+    }
+}
+
+impl Read for StreamReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(r) => r.read(buf),
+            Self::Zstd(d) => d.read(buf),
+        }
+    }
+}
+
+/// A pre-connected hedged replacement transport ready to take over immediately
+/// without reconnect backoff when the primary link stalls or switches networks.
+struct HedgedLink {
+    route: Endpoint,
+    reader: Reader,
+    writer: Box<dyn Write + Send>,
+    closer: Closer,
+    host: HostInfo,
+    pid: u32,
+    version: u32,
+}
+
 struct Shared {
     /// The host as it was opened: its name and identity for as long as the
     /// connection lives, whichever route the link takes.
@@ -167,6 +414,9 @@ struct Shared {
     /// The route the current (or last) link took.
     route: Mutex<Endpoint>,
     opts: StreamOpts,
+    /// Runtime-overridable scrollback history line limit for `Create`/`Attach`/`Run`
+    /// (U2: allows metered/cellular data-saver mode on all transports, not just SSH).
+    history_limit: AtomicU32,
     /// Active flow-control window in bytes (starts at `opts.window` and
     /// tracks `ServerMsg::FlowWindow` on remote v15+ links).
     flow_window: AtomicU32,
@@ -184,6 +434,10 @@ struct Shared {
     /// answered after its window left doesn't register it.
     left: Mutex<HashMap<ViewId, u64>>,
     pending: Mutex<HashMap<ReqId, Pending>>,
+    /// Waiters for explicit [`Connection::ping`] probes, keyed by nonce.
+    ping_waiters: Mutex<Vec<(u64, Instant, flume::Sender<Duration>)>>,
+    /// Monotonic counter to guarantee unique probe nonces even within the same microsecond.
+    next_ping_nonce: AtomicU64,
     /// `SizeControl` that came before the `Attached` of a session we don't
     /// have a pane for yet (v14 sends it first); delivered before its snapshot.
     early_size: Mutex<HashMap<SessionId, PaneEvent>>,
@@ -206,10 +460,75 @@ struct Shared {
     epoch: Instant,
     last_rx_us: AtomicU64,
     rtt_us: AtomicU64,
+    /// Runtime-adjustable heartbeat interval in milliseconds (5 s foreground,
+    /// ~44 s background on mobile so the cellular radio can sleep).
+    heartbeat_ms: AtomicU64,
+    /// Wakes the heartbeat thread immediately when `heartbeat_ms` changes.
+    heartbeat_wake_tx: flume::Sender<()>,
+    heartbeat_wake_rx: flume::Receiver<()>,
+    /// Fast guard avoiding mutex locks on `byte_counter` when unused (local desktop).
+    has_byte_counter: AtomicBool,
+    /// Optional wire byte counter `(rx, tx)` across all transports (U2).
+    byte_counter: Mutex<Option<ByteCounter>>,
+    /// v21: stable client-generated 128-bit input-dedup lineage ID sent on
+    /// every link via `SetStreamPolicy` so reconnects preserve exact-once
+    /// dedup even if an earlier link died before its token arrived (C5).
+    lineage: [u8; 16],
+    /// v21: connection-wide monotonic `InputV2` sequence counter so detaching
+    /// and re-attaching a session on the same connection never resets `seq` (C3).
+    next_input_seq: AtomicU64,
+    /// v21: random 128-bit token identifying the current daemon connection,
+    /// sent in `ClientMsg::EvictConnection` when reconnecting.
+    conn_token: Mutex<Option<[u8; 16]>>,
+    /// v21: whether this connection subscribed to `WatchSessions`.
+    watching_sessions: AtomicBool,
+    /// v21: callbacks notified on `ServerMsg::SessionsChanged`.
+    sessions_watchers: Mutex<Vec<SessionsCallback>>,
+    /// v21: explicit stream policy override `(compression, defer_images)`; when
+    /// `None`, non-direct v21 links default to `Snapshots, false`.
+    stream_policy: Mutex<Option<(CompressionMode, bool)>>,
+    /// Prevents overlapping concurrent hedged-reconnect dial probes.
+    hedge_in_flight: AtomicBool,
+    /// Active hedged dial's closer, torn down on `Connection::drop` (M-e).
+    hedge_closer: Mutex<Option<Closer>>,
+    /// Pre-connected hedged transport waiting for `reader_main` to adopt.
+    hedged_link: Mutex<Option<HedgedLink>>,
+    /// Timestamp (`us` since `epoch`) of the last `Ping` sent (H5: ensures
+    /// quiet / `StatusOnly` links keep pinging and refreshing RTT).
+    last_ping_tx_us: AtomicU64,
+    /// Timestamp (`us` since `epoch`) when a reply FIRST became expected after
+    /// an unanswered Ping or InputV2, cleared to `0` on any received byte (M-d).
+    expect_since_us: AtomicU64,
     /// [`Connection::reconnect`]: try now, and let ssh prompt.
     reconnect_tx: flume::Sender<()>,
     reconnect_rx: flume::Receiver<()>,
 }
+
+fn generate_lineage() -> [u8; 16] {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let ns = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    let mut h1 = std::collections::hash_map::RandomState::new().build_hasher();
+    h1.write_u64(n);
+    h1.write_u32(pid);
+    h1.write_u64(ns);
+    let mut h2 = std::collections::hash_map::RandomState::new().build_hasher();
+    h2.write_u64(n ^ 0x9e37_79b9_7f4a_7c15);
+    h2.write_u64(ns.rotate_left(17));
+    let mut out = [0u8; 16];
+    out[..8].copy_from_slice(&h1.finish().to_le_bytes());
+    out[8..].copy_from_slice(&h2.finish().to_le_bytes());
+    if out == [0u8; 16] {
+        out[0] = 1;
+    }
+    out
+}
+
+/// Hard cap on a hedged dial's `read_greeting` so a blackholed socket can
+/// never leave `hedge_in_flight` stuck true forever (M-e).
+const HEDGE_GREETING_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Shared {
     fn send(&self, msg: &ClientMsg) {
@@ -218,6 +537,164 @@ impl Shared {
                 let _ = self.out.send(WriterCmd::Frame(f));
             }
             Err(e) => log::error!("encode: {e}"),
+        }
+    }
+
+    fn effective_opts(&self) -> StreamOpts {
+        let history = self.history_limit.load(Ordering::Relaxed);
+        StreamOpts { window: self.opts.window, history }
+    }
+
+    fn effective_stream_policy(&self) -> (CompressionMode, bool) {
+        if let Some(p) = *self.stream_policy.lock() {
+            return p;
+        }
+        if self.endpoint.is_direct() {
+            (CompressionMode::None, false)
+        } else {
+            // Start fast remote/LAN links in `Snapshots` mode so fast floods
+            // ramp to 8 MiB uncompressed; mobile (`HostConn::apply_policy`) and
+            // slow remote desktop links upgrade to `CompressionMode::Stream`.
+            (CompressionMode::Snapshots, false)
+        }
+    }
+
+    /// Install an already-handshaken hedged transport as the live link.
+    fn adopt_hedged(&self, h: HedgedLink) -> (Reader, HostInfo, u32) {
+        // Drain any stale wake signal that `start_hedge` queued on
+        // `reconnect_tx` so a later drop won't falsely reconnect with
+        // `interactive = true` (M-c).
+        while self.reconnect_rx.try_recv().is_ok() {}
+        *self.route.lock() = h.route;
+        *self.closer.lock() = Some(h.closer);
+        let _ = self.out.send(WriterCmd::Replace(h.writer));
+        self.version.store(h.version, Ordering::Relaxed);
+        self.daemon_pid.store(h.pid, Ordering::Relaxed);
+        self.flow_window.store(self.opts.window, Ordering::Relaxed);
+        self.rtt_us.store(0, Ordering::Relaxed);
+        let now = self.now_us();
+        self.last_rx_us.store(now, Ordering::Relaxed);
+        self.last_ping_tx_us.store(now, Ordering::Relaxed);
+        self.expect_since_us.store(0, Ordering::Relaxed);
+        self.connected.store(true, Ordering::Release);
+        if h.version >= LOW_NET_SINCE && !self.endpoint.is_direct() {
+            let (compression, defer_images) = self.effective_stream_policy();
+            self.send(&ClientMsg::SetStreamPolicy { compression, defer_images, lineage: self.lineage });
+        } else if h.version >= HISTORY_SINCE && !self.endpoint.is_direct() {
+            self.send(&ClientMsg::Compress { zstd: true });
+        }
+        (h.reader, h.host, h.pid)
+    }
+
+    /// Record that a reply is now expected from the daemon (for stall hedging,
+    /// M-d). Preserves the timestamp of the *first* unanswered expectation.
+    fn mark_expecting(&self, now_us: u64) {
+        let ts = now_us.max(1);
+        let _ = self.expect_since_us.compare_exchange(0, ts, Ordering::AcqRel, Ordering::Relaxed);
+    }
+
+    /// Dial a parallel replacement connection without closing the current link.
+    /// If the current link recovers before the dial completes, the hedged
+    /// connection is discarded cleanly; otherwise it takes over immediately.
+    fn start_hedge(self: &Arc<Self>, force_on_success: bool) {
+        if self.endpoint.is_direct() || self.closed.load(Ordering::Acquire) || !self.auto_reconnect {
+            return;
+        }
+        if self.hedge_in_flight.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let s = self.clone();
+        let rx_before = s.last_rx_us.load(Ordering::Relaxed);
+        let link_gen_before = s.link_gen.load(Ordering::Acquire);
+        let _ = std::thread::Builder::new().name("goatty-hedge".into()).spawn(move || {
+            let _guard = HedgeGuard(&s.hedge_in_flight, &s.hedge_closer);
+            let routes = s.routes.lock().clone();
+            let announced = s.announce.load(Ordering::Relaxed);
+            for route in routes {
+                if s.closed.load(Ordering::Acquire) || s.link_gen.load(Ordering::Acquire) != link_gen_before {
+                    return;
+                }
+                if !force_on_success && s.last_rx_us.load(Ordering::Relaxed) != rx_before {
+                    // The existing link came back to life: keep it untouched.
+                    return;
+                }
+                let Ok(mut t) = route.clone().with_quick_timeout().connect(false) else { continue };
+                // Register the dial closer so `Connection::drop` and the
+                // greeting deadline timer can abort a hung `read_greeting` (M-e).
+                *s.hedge_closer.lock() = Some(t.closer.clone());
+                let done = Arc::new(AtomicBool::new(false));
+                let timer_done = done.clone();
+                let timer_closer = t.closer.clone();
+                let _ = std::thread::Builder::new().name("goatty-hedge-deadline".into()).spawn(move || {
+                    let deadline = Instant::now() + HEDGE_GREETING_TIMEOUT;
+                    while !timer_done.load(Ordering::Acquire) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    if !timer_done.load(Ordering::Acquire) {
+                        timer_closer.close();
+                    }
+                });
+                let greeting = t
+                    .writer
+                    .write_all(&handshake::hello(&s.client_name, announced).unwrap_or_default())
+                    .and_then(|()| t.writer.flush())
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| handshake::read_greeting(&mut t.reader, route.label(), announced));
+                done.store(true, Ordering::Release);
+                *s.hedge_closer.lock() = None;
+                match greeting {
+                    Ok(Outcome::Ok(g)) => {
+                        if !s.same_daemon(&g.host, g.pid) {
+                            t.closer.close();
+                            continue;
+                        }
+                        if s.closed.load(Ordering::Acquire)
+                            || s.link_gen.load(Ordering::Acquire) != link_gen_before
+                            || (!force_on_success && s.last_rx_us.load(Ordering::Relaxed) != rx_before)
+                        {
+                            t.closer.close();
+                            return;
+                        }
+                        log::info!("hedged reconnect won via {} (pid {})", route.label(), g.pid);
+                        *s.hedged_link.lock() = Some(HedgedLink {
+                            route,
+                            reader: t.reader,
+                            writer: t.writer,
+                            closer: t.closer,
+                            host: g.host,
+                            pid: g.pid,
+                            version: g.version,
+                        });
+                        // Wake `reader_main` by closing the stalled old link.
+                        s.close_transport();
+                        let _ = s.reconnect_tx.try_send(());
+                        return;
+                    }
+                    _ => {
+                        t.closer.close();
+                    }
+                }
+            }
+        });
+    }
+
+    fn on_rx_bytes(&self, n: usize) {
+        if !self.endpoint.is_local() {
+            self.last_rx_us.store(self.now_us(), Ordering::Relaxed);
+            self.expect_since_us.store(0, Ordering::Relaxed);
+        }
+        if self.has_byte_counter.load(Ordering::Relaxed)
+            && let Some(cb) = self.byte_counter.lock().as_ref()
+        {
+            cb(n, 0);
+        }
+    }
+
+    fn on_tx_bytes(&self, n: usize) {
+        if self.has_byte_counter.load(Ordering::Relaxed)
+            && let Some(cb) = self.byte_counter.lock().as_ref()
+        {
+            cb(0, n);
         }
     }
 
@@ -335,11 +812,17 @@ impl Shared {
                 self.daemon_pid.store(g.pid, Ordering::Relaxed);
                 self.flow_window.store(self.opts.window, Ordering::Relaxed);
                 self.rtt_us.store(0, Ordering::Relaxed);
-                self.last_rx_us.store(self.now_us(), Ordering::Relaxed);
+                let now = self.now_us();
+                self.last_rx_us.store(now, Ordering::Relaxed);
+                self.last_ping_tx_us.store(now, Ordering::Relaxed);
+                self.expect_since_us.store(0, Ordering::Relaxed);
                 self.connected.store(true, Ordering::Release);
-                // Snapshots and history are mostly repetitive text: worth
-                // compressing on a remote link, not on the local socket or a local WSL VM.
-                if g.version >= HISTORY_SINCE && !matches!(self.endpoint, Endpoint::Local | Endpoint::Wsl(_)) {
+                // Streaming zstd (v21) or one-shot snapshot zstd (v11–v20) on
+                // remote links; direct local/WSL links stay uncompressed.
+                if g.version >= LOW_NET_SINCE && !self.endpoint.is_direct() {
+                    let (compression, defer_images) = self.effective_stream_policy();
+                    self.send(&ClientMsg::SetStreamPolicy { compression, defer_images, lineage: self.lineage });
+                } else if g.version >= HISTORY_SINCE && !self.endpoint.is_direct() {
                     self.send(&ClientMsg::Compress { zstd: true });
                 }
                 *self.remote_probe.lock() = route.remote_target().and_then(|_| remote::parse_probe(&stderr.snapshot()));
@@ -417,11 +900,13 @@ impl Connection {
         let opts = endpoint.default_opts();
         let (out, out_rx) = flume::unbounded();
         let (reconnect_tx, reconnect_rx) = flume::bounded(1);
+        let (heartbeat_wake_tx, heartbeat_wake_rx) = flume::bounded(1);
         let shared = Arc::new(Shared {
             route: Mutex::new(routes[0].clone()),
             routes: Mutex::new(routes),
             endpoint,
             opts,
+            history_limit: AtomicU32::new(opts.history),
             flow_window: AtomicU32::new(opts.window),
             client_name: client_name.into(),
             auto_reconnect,
@@ -431,6 +916,8 @@ impl Connection {
             views: Mutex::new(HashMap::new()),
             left: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            ping_waiters: Mutex::new(Vec::new()),
+            next_ping_nonce: AtomicU64::new(1),
             early_size: Mutex::new(HashMap::new()),
             next_req: AtomicU32::new(1),
             host: Mutex::new(HostInfo::default()),
@@ -445,11 +932,28 @@ impl Connection {
             epoch: Instant::now(),
             last_rx_us: AtomicU64::new(0),
             rtt_us: AtomicU64::new(0),
+            heartbeat_ms: AtomicU64::new(HEARTBEAT.as_millis() as u64),
+            heartbeat_wake_tx,
+            heartbeat_wake_rx,
+            has_byte_counter: AtomicBool::new(false),
+            byte_counter: Mutex::new(None),
+            lineage: generate_lineage(),
+            next_input_seq: AtomicU64::new(0),
+            conn_token: Mutex::new(None),
+            watching_sessions: AtomicBool::new(false),
+            sessions_watchers: Mutex::default(),
+            stream_policy: Mutex::new(None),
+            hedge_in_flight: AtomicBool::new(false),
+            hedge_closer: Mutex::new(None),
+            hedged_link: Mutex::new(None),
+            last_ping_tx_us: AtomicU64::new(0),
+            expect_since_us: AtomicU64::new(0),
             reconnect_tx,
             reconnect_rx,
         });
 
-        std::thread::Builder::new().name("goatty-writer".into()).spawn(move || writer_loop(out_rx))?;
+        let writer_shared = Arc::downgrade(&shared);
+        std::thread::Builder::new().name("goatty-writer".into()).spawn(move || writer_loop(out_rx, writer_shared))?;
 
         let (reader, host, pid) = if let Some(limit) = handshake_timeout {
             let (tx, rx) = flume::bounded(1);
@@ -585,6 +1089,65 @@ impl Connection {
         self.shared.flow_window.load(Ordering::Relaxed)
     }
 
+    /// Change the remote heartbeat interval at runtime (U2: e.g., 5 s in the
+    /// foreground, 44 s in the background so cellular radios can sleep).
+    /// Wakes the heartbeat thread immediately when shortened.
+    pub fn set_heartbeat_interval(&self, interval: Duration) {
+        let ms = (interval.as_millis() as u64).clamp(1_000, 55_000);
+        let prev = self.shared.heartbeat_ms.swap(ms, Ordering::Relaxed);
+        if ms < prev {
+            let _ = self.shared.heartbeat_wake_tx.try_send(());
+        }
+    }
+
+    /// Override how many scrollback history lines subsequent `Create`/`Attach`/`Run`
+    /// requests ask for (U2: e.g., 200–500 on metered cellular, `None` restores
+    /// the endpoint default).
+    pub fn set_history_limit(&self, lines: Option<u32>) {
+        let limit = lines.unwrap_or(self.shared.opts.history);
+        self.shared.history_limit.store(limit, Ordering::Relaxed);
+    }
+
+    /// Register a wire byte counter `(received, sent)` across all transports (U2).
+    pub fn set_byte_counter(&self, counter: Option<ByteCounter>) {
+        self.shared.has_byte_counter.store(counter.is_some(), Ordering::Release);
+        *self.shared.byte_counter.lock() = counter;
+    }
+
+    /// Whether any wire bytes arrived from the daemon within `within`.
+    pub fn recently_received(&self, within: Duration) -> bool {
+        if !self.is_connected() {
+            return false;
+        }
+        let silent_us = self.shared.now_us().saturating_sub(self.shared.last_rx_us.load(Ordering::Relaxed));
+        Duration::from_micros(silent_us) <= within
+    }
+
+    /// Lightweight `Ping`/`Pong` liveness probe returning the measured round-trip
+    /// time (replaces heavy `list_sessions()` probes on slow 3G links, M3).
+    pub fn ping(&self, timeout: Duration) -> Result<Duration> {
+        let (tx, rx) = flume::bounded(1);
+        let nonce = {
+            let mut waiters = self.shared.ping_waiters.lock();
+            if !self.is_connected() {
+                bail!("not connected to goattyd");
+            }
+            // High bit distinguishes explicit probes from periodic heartbeat
+            // timestamps while still keeping them unique.
+            let nonce = (1u64 << 63) | self.shared.next_ping_nonce.fetch_add(1, Ordering::Relaxed);
+            waiters.push((nonce, Instant::now(), tx));
+            nonce
+        };
+        self.shared.send(&ClientMsg::Ping { nonce });
+        match rx.recv_timeout(timeout) {
+            Ok(rtt) => Ok(rtt),
+            Err(_) => {
+                self.shared.ping_waiters.lock().retain(|(n, _, _)| *n != nonce);
+                Err(ReplyLost.into())
+            }
+        }
+    }
+
     fn request(
         &self,
         pending: impl FnOnce(flume::Sender<ServerMsg>) -> Pending,
@@ -643,7 +1206,7 @@ impl Connection {
     /// the host; pass `None` for remote endpoints.
     pub fn create(&self, size: WinSize, cwd: Option<String>, sink: Arc<dyn PaneSink>) -> Result<SessionId> {
         ensure_sane(size)?;
-        let opts = self.shared.opts;
+        let opts = self.shared.effective_opts();
         match self.request(
             |tx| Pending::Attach { tx, sink, size, session: None, state: None },
             |req| ClientMsg::Create { req, size, cwd, opts },
@@ -661,7 +1224,7 @@ impl Connection {
         if version < RUN_SINCE {
             bail!("goattyd via {} is too old to run commands in sessions (protocol v{version}); restart it", self.endpoint().label());
         }
-        let opts = self.shared.opts;
+        let opts = self.shared.effective_opts();
         match self.request(
             |tx| Pending::Attach { tx, sink, size, session: None, state: None },
             |req| ClientMsg::Run { req, size, cwd, argv, opts },
@@ -719,7 +1282,7 @@ impl Connection {
             return results.into_iter().map(|r| r.expect("every attach entry resolved")).collect();
         }
 
-        let opts = self.shared.opts;
+        let opts = self.shared.effective_opts();
         let (tx, rx) = flume::bounded(to_send.len());
         let mut in_flight: HashMap<ReqId, (usize, SessionId, Arc<AtomicU8>)> = HashMap::with_capacity(to_send.len());
         let mut msgs: Vec<ClientMsg> = Vec::with_capacity(to_send.len());
@@ -911,6 +1474,74 @@ impl Connection {
         }
     }
 
+    /// v21 sequenced input with sticky-key repeat gating and blackout replay.
+    ///
+    /// On direct links (`Endpoint::Local` / `Endpoint::Wsl`) or v20 daemons,
+    /// bypasses all gating/buffering and sends raw `ClientMsg::Input` directly
+    /// with zero overhead.
+    ///
+    /// On remote v21 links:
+    /// * `InputFlags::REPEAT` is gated by RTT and stalls (dropped when offline,
+    ///   when oldest unacked input is overdue, or when in-flight repeats reach
+    ///   `ceil(srtt / repeat_interval) + 2`).
+    /// * Non-repeat input (`Press`, `Release`, `URGENT`, typed text) is
+    ///   never dropped: if the link is in a blackout, it stays buffered (up to
+    ///   64 KiB) and replays automatically in exact `seq` order on reconnect
+    ///   (deduplicated exactly-once on the daemon).
+    ///
+    /// Returns `Some(seq)` when admitted on v21 remote, or `None` when shed or
+    /// sent via the direct/legacy fast path.
+    pub fn input_v2(&self, session: SessionId, data: &[u8], flags: InputFlags, key_id: Option<u32>) -> Option<u64> {
+        if data.is_empty() {
+            return None;
+        }
+        if self.endpoint().is_direct() || !self.supports_low_net() {
+            self.input(session, data);
+            return None;
+        }
+        let connected = self.is_connected();
+        let srtt = self.rtt().unwrap_or(Duration::from_millis(50));
+        let now = Instant::now();
+        let mut notify_full: Option<Arc<dyn PaneSink>> = None;
+        let out_seq = {
+            let mut panes = self.shared.panes.lock();
+            let Some(pane) = panes.get_mut(&session) else {
+                // Fallback if called before pane registration settles.
+                drop(panes);
+                self.input(session, data);
+                return None;
+            };
+            // Only send on the wire when BOTH connected AND linked; while
+            // re-attaching (`!pane.linked`), buffer so new input cannot
+            // overtake offline replay and trigger duplicate suppression (C4).
+            let online = connected && pane.linked;
+            match pane.input.admit(&self.shared.next_input_seq, data, flags, key_id, online, srtt, now) {
+                AdmitResult::Send(seq) => {
+                    // Send under `panes` lock so `seq` ordering on the wire
+                    // strictly matches replay ordering (C4).
+                    self.shared.mark_expecting(self.shared.now_us());
+                    self.shared.send(&ClientMsg::InputV2 { session, seq, flags, key_id, data: data.to_vec() });
+                    Some(seq)
+                }
+                AdmitResult::Buffer(seq) => Some(seq),
+                AdmitResult::Shed => None,
+                AdmitResult::BufferFull => {
+                    log::warn!("session {session}: offline input buffer full ({MAX_BUFFERED_INPUT_BYTES} B); refusing new input");
+                    notify_full = Some(pane.sink.clone());
+                    None
+                }
+            }
+        };
+        if let Some(sink) = notify_full {
+            sink.term_event(goatty_proto::TermEventKind::Bell);
+            sink.term_event(goatty_proto::TermEventKind::Notification {
+                title: "Offline input buffer full".into(),
+                body: "Wait for reconnect before typing more so earlier commands are not lost.".into(),
+            });
+        }
+        out_seq
+    }
+
     pub fn resize(&self, session: SessionId, size: WinSize) {
         if !size.is_sane() {
             // goattyd would refuse it, and a reattach with it would fail.
@@ -945,6 +1576,66 @@ impl Connection {
     /// client per session sets its size; `take_size`).
     pub fn supports_size_control(&self) -> bool {
         self.protocol_version() >= SIZE_CONTROL_SINCE
+    }
+
+    /// Whether the daemon on this link speaks protocol v21 (stream modes,
+    /// `InputV2`, `WatchSessions`, `EvictConnection`, `ScreenPatch`).
+    pub fn supports_low_net(&self) -> bool {
+        self.protocol_version() >= LOW_NET_SINCE
+    }
+
+    /// Switch `session`'s stream delivery mode (`Raw`, `StateSync`, or
+    /// `StatusOnly`). Remembered and re-applied across reconnects. Returns
+    /// `false` if the daemon is older than v21 or not currently connected.
+    pub fn set_stream_mode(&self, session: SessionId, mode: StreamMode) -> bool {
+        let mut panes = self.shared.panes.lock();
+        let Some(p) = panes.get_mut(&session) else {
+            return false;
+        };
+        let changed = p.mode != mode;
+        p.mode = mode;
+        let send = p.linked && self.is_connected() && self.supports_low_net();
+        if send && changed {
+            self.shared.send(&ClientMsg::SetStreamMode { session, mode });
+        }
+        send
+    }
+
+    /// Subscribe to push `ServerMsg::SessionsChanged` updates covering all
+    /// sessions on this host (v21), replacing periodic `list_sessions()` polls.
+    /// Returns `true` if the daemon supports v21 push updates right now.
+    pub fn watch_sessions(&self, cb: SessionsCallback) -> bool {
+        self.shared.sessions_watchers.lock().push(cb);
+        let first = !self.shared.watching_sessions.swap(true, Ordering::AcqRel);
+        let supported = self.is_connected() && self.supports_low_net();
+        if supported && first {
+            self.shared.send(&ClientMsg::WatchSessions { enabled: true });
+        }
+        supported
+    }
+
+    /// Configure connection-level wire compression and snapshot image deferral
+    /// (v21). Stored and re-applied across reconnects. No-op on v20 daemons.
+    pub fn set_stream_policy(&self, compression: CompressionMode, defer_images: bool) -> bool {
+        let clamped = match compression {
+            CompressionMode::Stream { window_log } => CompressionMode::Stream { window_log: clamp_window_log(window_log) },
+            other => other,
+        };
+        *self.shared.stream_policy.lock() = Some((clamped, defer_images));
+        let send = self.is_connected() && self.supports_low_net();
+        if send {
+            self.shared.send(&ClientMsg::SetStreamPolicy { compression: clamped, defer_images, lineage: self.shared.lineage });
+        }
+        send
+    }
+
+    /// Launch a non-blocking hedged reconnect probe while keeping the existing
+    /// link alive. If the new link completes its handshake while the old link
+    /// remains silent (or `force_takeover` is true, e.g. on OS network change),
+    /// it seamlessly replaces the old transport with `EvictConnection` and
+    /// stateless `AttachResume`.
+    pub fn hedge_reconnect(&self, force_takeover: bool) {
+        self.shared.start_hedge(force_takeover);
     }
 
     /// Tell the daemon which colors this session is shown with, so color
@@ -1316,6 +2007,9 @@ impl Connection {
 
     /// Drop the current link as if the network failed (debugging/tests).
     pub fn force_disconnect(&self) {
+        if let Some(c) = self.shared.hedge_closer.lock().take() {
+            c.close();
+        }
         self.shared.close_transport();
     }
 
@@ -1407,13 +2101,24 @@ impl Connection {
         let total = data.len() as u64;
         let (name, version) = (remote::binary_name(), env!("CARGO_PKG_VERSION").to_string());
         log::info!("installing {name} on {} over the connection ({total} bytes)", self.endpoint().label());
+        // Size upload chunks to the link: 1 MiB on direct links, 256 KiB on
+        // normal remote links, 64 KiB on slow/high-RTT links so parts never
+        // stall interactive input or time out over 3G (M2).
+        let chunk_size = if self.endpoint().is_direct() {
+            INSTALL_CHUNK
+        } else if self.rtt().is_some_and(|r| r >= Duration::from_millis(100)) || self.flow_window() <= (128 << 10) {
+            64 << 10
+        } else {
+            256 << 10
+        };
         let mut offset = 0usize;
         loop {
-            let end = (offset + INSTALL_CHUNK).min(data.len());
+            let end = (offset + chunk_size).min(data.len());
             let part = data[offset..end].to_vec();
             let last = end == data.len();
-            // The last part waits for the install (`--version`, cleanup).
-            let timeout = if last { Duration::from_secs(120) } else { REQUEST_TIMEOUT };
+            // The last part waits for the install (`--version`, cleanup);
+            // intermediate parts get generous headroom for 3G uploads.
+            let timeout = if last { Duration::from_secs(120) } else { INSTALL_PART_TIMEOUT };
             let msg = |req| ClientMsg::InstallDaemon {
                 req,
                 name: name.clone(),
@@ -1448,6 +2153,9 @@ impl Drop for Connection {
         if self.shared.out.send(WriterCmd::Close(done_tx)).is_ok() {
             let _ = done_rx.recv_timeout(WRITER_CLOSE_TIMEOUT);
         }
+        if let Some(c) = self.shared.hedge_closer.lock().take() {
+            c.close();
+        }
         self.shared.close_transport();
     }
 }
@@ -1477,16 +2185,18 @@ fn finish_attaching(attaching: &mut HashMap<(u64, SessionId), usize>, link_gen: 
     }
 }
 
-fn writer_loop(rx: flume::Receiver<WriterCmd>) {
+fn writer_loop(rx: flume::Receiver<WriterCmd>, shared: Weak<Shared>) {
     let mut w: Option<BufWriter<Box<dyn Write + Send>>> = None;
     while let Ok(cmd) = rx.recv() {
         match cmd {
             WriterCmd::Replace(nw) => w = Some(BufWriter::with_capacity(64 << 10, nw)),
             WriterCmd::Frame(f) => {
-                if let Some(ww) = &mut w
-                    && ww.write_all(&f).is_err()
-                {
-                    w = None; // the reader notices too and reconnects
+                if let Some(ww) = &mut w {
+                    if ww.write_all(&f).is_err() {
+                        w = None; // the reader notices too and reconnects
+                    } else if let Some(s) = shared.upgrade() {
+                        s.on_tx_bytes(f.len());
+                    }
                 }
             }
             WriterCmd::Close(done) => {
@@ -1510,7 +2220,19 @@ fn writer_loop(rx: flume::Receiver<WriterCmd>) {
 
 fn heartbeat(weak: Weak<Shared>) {
     loop {
-        std::thread::sleep(HEARTBEAT);
+        let Some(s) = weak.upgrade() else { return };
+        if s.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let interval = Duration::from_millis(s.heartbeat_ms.load(Ordering::Relaxed));
+        let wake_rx = s.heartbeat_wake_rx.clone();
+        // In foreground remote mode, wake slightly sooner (every 1.5 s) so we
+        // can detect a stalled link and launch a hedged reconnect within ~2.5 s
+        // without waiting the full 20 s DEAD_AFTER timeout.
+        let fg_hedge = !s.endpoint.is_direct() && interval <= HEARTBEAT;
+        let sleep_for = if fg_hedge { Duration::from_millis(1500) } else { interval };
+        drop(s);
+        let _ = wake_rx.recv_timeout(sleep_for);
         let Some(s) = weak.upgrade() else { return };
         if s.closed.load(Ordering::Acquire) {
             return;
@@ -1518,28 +2240,69 @@ fn heartbeat(weak: Weak<Shared>) {
         if !s.connected.load(Ordering::Acquire) {
             continue;
         }
-        let silent = Duration::from_micros(s.now_us().saturating_sub(s.last_rx_us.load(Ordering::Relaxed)));
-        if silent > DEAD_AFTER {
+        let cur_interval = Duration::from_millis(s.heartbeat_ms.load(Ordering::Relaxed));
+        let dead_after = DEAD_AFTER.max(cur_interval + Duration::from_secs(15));
+        let now = s.now_us();
+        let last_rx = s.last_rx_us.load(Ordering::Relaxed);
+        let silent = Duration::from_micros(now.saturating_sub(last_rx));
+        if silent > dead_after {
             log::warn!("no data from goattyd for {silent:?}; dropping link");
             s.close_transport();
             continue;
         }
-        s.send(&ClientMsg::Ping { nonce: s.now_us() });
+        // Only hedge when an unanswered expectation (Ping or InputV2) has gone
+        // unanswered for `hedge_after`, measured from when the reply became
+        // expected — NOT from `last_rx` after an idle period (M-d).
+        let exp = s.expect_since_us.load(Ordering::Relaxed);
+        if !s.endpoint.is_direct() && cur_interval <= HEARTBEAT && exp > 0 {
+            let srtt = Duration::from_micros(s.rtt_us.load(Ordering::Relaxed));
+            let hedge_after = srtt.saturating_mul(4).clamp(HEDGE_MIN_SILENCE, HEDGE_MAX_SILENCE);
+            let waited = Duration::from_micros(now.saturating_sub(exp));
+            if waited >= hedge_after {
+                s.start_hedge(false);
+            }
+        }
+        // Ping based on time since last *sent* ping (not last received byte) so
+        // quiet / `StatusOnly` links receiving unacked events are never reaped
+        // after 60 s and RTT refreshes continuously while data flows (H5).
+        let last_ping_tx = s.last_ping_tx_us.load(Ordering::Relaxed);
+        let since_ping = Duration::from_micros(now.saturating_sub(last_ping_tx));
+        if since_ping >= cur_interval || !fg_hedge {
+            s.last_ping_tx_us.store(now, Ordering::Relaxed);
+            s.mark_expecting(now);
+            s.send(&ClientMsg::Ping { nonce: now });
+        }
+    }
+}
+
+struct HedgeGuard<'a>(&'a AtomicBool, &'a Mutex<Option<Closer>>);
+
+impl Drop for HedgeGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(c) = self.1.lock().take() {
+            c.close();
+        }
+        self.0.store(false, Ordering::Release);
     }
 }
 
 fn reader_main(s: Arc<Shared>, mut reader: Reader) {
     let mut backoff = [200u64, 500, 1000, 2000, 5000].iter().copied().chain(std::iter::repeat(5000));
     loop {
-        let err = read_loop(&s, &mut reader);
+        let stream = StreamReader::Plain(TrackedReader { inner: reader, shared: s.clone() });
+        let err = read_loop(&s, stream);
         s.connected.store(false, Ordering::Release);
         s.link_gen.fetch_add(1, Ordering::AcqRel);
         s.rtt_us.store(0, Ordering::Relaxed);
+        s.ping_waiters.lock().clear();
         s.close_transport();
         if s.closed.load(Ordering::Acquire) {
             return;
         }
-        log::warn!("link to goattyd lost: {err}");
+        let had_hedge = s.hedged_link.lock().is_some();
+        if !had_hedge {
+            log::warn!("link to goattyd lost: {err}");
+        }
         // Fail in-flight requests; keep panes for reattach.
         let failed: Vec<Pending> = s.pending.lock().drain().map(|(_, p)| p).collect();
         // Geometry from the old link is released on disconnect.
@@ -1561,8 +2324,10 @@ fn reader_main(s: Arc<Shared>, mut reader: Reader) {
                 p.sink.clone()
             })
             .collect();
-        for sink in &sinks {
-            sink.event(PaneEvent::Disconnected(err.to_string()));
+        if !had_hedge {
+            for sink in &sinks {
+                sink.event(PaneEvent::Disconnected(err.to_string()));
+            }
         }
         if !s.auto_reconnect {
             return;
@@ -1572,40 +2337,77 @@ fn reader_main(s: Arc<Shared>, mut reader: Reader) {
             if s.closed.load(Ordering::Acquire) {
                 return;
             }
-            // Waiting for the backoff; an explicit request cuts it short and
-            // allows prompts. After an auth failure, wait for one instead of
-            // retrying (every retry would fail the same way).
-            let interactive = if needs_user {
-                loop {
-                    if s.closed.load(Ordering::Acquire) {
-                        return;
-                    }
-                    if s.reconnect_rx.recv_timeout(Duration::from_secs(1)).is_ok() {
-                        break true;
-                    }
-                }
+            // If a hedged reconnect already won the race, adopt it with 0 ms backoff!
+            let next_conn = if let Some(hedged) = s.hedged_link.lock().take() {
+                Ok(s.adopt_hedged(hedged))
             } else {
-                s.reconnect_rx.recv_timeout(Duration::from_millis(backoff.next().unwrap_or(5000))).is_ok()
+                // Waiting for the backoff; an explicit request cuts it short and
+                // allows prompts. After an auth failure, wait for one instead of
+                // retrying (every retry would fail the same way).
+                let interactive = if needs_user {
+                    loop {
+                        if s.closed.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if s.reconnect_rx.recv_timeout(Duration::from_secs(1)).is_ok() {
+                            break true;
+                        }
+                    }
+                } else {
+                    s.reconnect_rx.recv_timeout(Duration::from_millis(backoff.next().unwrap_or(5000))).is_ok()
+                };
+                if s.closed.load(Ordering::Acquire) {
+                    return;
+                }
+                if let Some(hedged) = s.hedged_link.lock().take() { Ok(s.adopt_hedged(hedged)) } else { s.connect(interactive) }
             };
-            if s.closed.load(Ordering::Acquire) {
-                return;
-            }
-            match s.connect(interactive) {
+            match next_conn {
                 Ok((r, host, pid)) => {
                     log::info!("reconnected to goattyd (pid {pid})");
                     *s.host.lock() = host;
                     reader = r;
                     backoff = [200u64, 500, 1000, 2000, 5000].iter().copied().chain(std::iter::repeat(5000));
                     if !s.endpoint.is_local() {
-                        s.send(&ClientMsg::Ping { nonce: s.now_us() });
+                        let now = s.now_us();
+                        s.last_ping_tx_us.store(now, Ordering::Relaxed);
+                        s.mark_expecting(now);
+                        s.send(&ClientMsg::Ping { nonce: now });
+                    }
+                    let v21 = s.version.load(Ordering::Relaxed) >= LOW_NET_SINCE;
+                    if v21 {
+                        // Keep `conn_token` until replaced by the new link's
+                        // `ConnectionToken` (never `.take()` early in case
+                        // this link drops before handshake completes, C5).
+                        if let Some(old_token) = *s.conn_token.lock() {
+                            s.send(&ClientMsg::EvictConnection { token: old_token });
+                        }
+                        if s.watching_sessions.load(Ordering::Acquire) {
+                            s.send(&ClientMsg::WatchSessions { enabled: true });
+                        }
                     }
                     // Under the panes lock, so a resize meanwhile is either in
-                    // the `Attach` or sent after it (see `Connection::resize`).
+                    // the `Attach`/`AttachResume` or sent after it.
+                    let opts = s.effective_opts();
                     let panes = s.panes.lock();
                     for (&session, p) in panes.iter() {
                         let req = s.req_id();
                         s.pending.lock().insert(req, Pending::Reattach(session));
-                        s.send(&ClientMsg::Attach { req, session, size: p.size, opts: s.opts });
+                        if v21 && p.mode != StreamMode::Raw && p.last_epoch != 0 {
+                            s.send(&ClientMsg::AttachResume {
+                                req,
+                                session,
+                                size: p.size,
+                                opts,
+                                mode: p.mode,
+                                last_epoch: p.last_epoch,
+                                last_generation: p.last_generation,
+                            });
+                        } else {
+                            s.send(&ClientMsg::Attach { req, session, size: p.size, opts });
+                            if v21 && p.mode != StreamMode::Raw {
+                                s.send(&ClientMsg::SetStreamMode { session, mode: p.mode });
+                            }
+                        }
                     }
                     drop(panes);
                     // Every window joins its workspace again (the daemon
@@ -1632,13 +2434,11 @@ fn reader_main(s: Arc<Shared>, mut reader: Reader) {
                 Err(e) => {
                     s.close_transport();
                     log::info!("reconnect failed: {e:#}");
-                    if !interactive && needs_user_input(&e) {
+                    if needs_user_input(&e) {
                         needs_user = true;
                         for sink in &sinks {
                             sink.event(PaneEvent::NeedsReconnect(format!("{e:#}")));
                         }
-                    } else if interactive {
-                        needs_user = false;
                     }
                 }
             }
@@ -1675,22 +2475,31 @@ fn needs_user_input(e: &anyhow::Error) -> bool {
     gateway || text.contains("Permission denied") || text.contains("Host key verification failed")
 }
 
-fn read_loop(s: &Shared, reader: &mut Reader) -> anyhow::Error {
+fn read_loop(s: &Shared, mut reader: StreamReader) -> anyhow::Error {
     loop {
-        let msg: ServerMsg = match read_msg(reader).and_then(ServerMsg::unpack) {
+        let msg: ServerMsg = match read_msg(&mut reader).and_then(ServerMsg::unpack) {
             Ok(m) => m,
             Err(e) => return e.into(),
         };
         s.last_rx_us.store(s.now_us(), Ordering::Relaxed);
+        if let ServerMsg::StreamPolicy { compression } = msg {
+            match reader.switch(compression) {
+                Ok(next) => {
+                    reader = next;
+                    continue;
+                }
+                Err(e) => return e.into(),
+            }
+        }
         dispatch(s, msg);
         // Ack policy: always once the transport buffer is drained (so a
         // lagging subscriber is never left waiting on a partial ack), and in
         // between every quarter of the active window so the stream keeps flowing.
-        let drained = reader.buffer().is_empty();
+        let drained = reader.buffer_empty();
         let quarter = u64::from((s.flow_window.load(Ordering::Relaxed) / 4).max(StreamOpts::MIN_WINDOW / 4));
         let mut acks = Vec::new();
         for (id, p) in s.panes.lock().iter_mut() {
-            if !p.linked {
+            if !p.linked || p.mode != StreamMode::Raw {
                 continue;
             }
             let unacked = p.consumed - p.acked;
@@ -1756,22 +2565,54 @@ fn dispatch(s: &Shared, msg: ServerMsg) {
                         if let Some((link_gen, id)) = target {
                             finish_attaching(&mut attaching, link_gen, id);
                         }
-                        panes.insert(session, Pane { sink, size, consumed: n, acked: 0, palette: None, linked: true });
+                        panes.insert(
+                            session,
+                            Pane {
+                                sink,
+                                size,
+                                consumed: n,
+                                acked: 0,
+                                palette: None,
+                                mode: StreamMode::Raw,
+                                last_epoch: 0,
+                                last_generation: 0,
+                                input: InputState::default(),
+                                linked: true,
+                            },
+                        );
                     }
                     let _ = tx.send(ServerMsg::Attached { req, session, snapshot: Vec::new() });
                 }
                 Some(Pending::Reattach(_)) => {
-                    let pane = s.panes.lock().get_mut(&session).map(|p| {
-                        // New subscription: stream offsets restart at zero.
-                        p.consumed = snapshot.len() as u64;
-                        p.acked = 0;
-                        p.linked = true;
-                        (p.sink.clone(), p.palette.clone())
-                    });
-                    if let Some((sink, palette)) = pane {
-                        if let Some(colors) = palette {
-                            s.send(&ClientMsg::SetPalette { session, colors });
-                        }
+                    let v21 = s.version.load(Ordering::Relaxed) >= LOW_NET_SINCE;
+                    let pane = {
+                        let mut panes = s.panes.lock();
+                        panes.get_mut(&session).map(|p| {
+                            // New subscription: stream offsets restart at zero.
+                            p.consumed = snapshot.len() as u64;
+                            p.acked = 0;
+                            p.linked = true;
+                            if let Some(colors) = &p.palette {
+                                s.send(&ClientMsg::SetPalette { session, colors: colors.clone() });
+                            }
+                            // Send buffered offline replay UNDER `panes` lock so
+                            // no concurrent `input_v2` can overtake it (C4).
+                            if v21 {
+                                let replay = p.input.take_replay(Instant::now());
+                                for item in replay {
+                                    s.send(&ClientMsg::InputV2 {
+                                        session,
+                                        seq: item.seq,
+                                        flags: item.flags,
+                                        key_id: item.key_id,
+                                        data: item.data,
+                                    });
+                                }
+                            }
+                            p.sink.clone()
+                        })
+                    };
+                    if let Some(sink) = pane {
                         sink.feed(&snapshot);
                         sink.event(PaneEvent::Reconnected);
                     }
@@ -1833,7 +2674,7 @@ fn dispatch(s: &Shared, msg: ServerMsg) {
             }
         }
         ServerMsg::FlowWindow { window } => {
-            if !s.endpoint.is_local() {
+            if !s.endpoint.is_direct() {
                 let clamped = window.clamp(StreamOpts::MIN_WINDOW, StreamOpts::MAX_WINDOW);
                 s.flow_window.store(clamped, Ordering::Relaxed);
             }
@@ -1853,11 +2694,25 @@ fn dispatch(s: &Shared, msg: ServerMsg) {
         }
         ServerMsg::Zstd { .. } => log::warn!("nested compressed frame"),
         ServerMsg::Pong { nonce } => {
-            let now = s.now_us();
-            if nonce <= now {
-                let rtt_us = now.saturating_sub(nonce).max(1);
+            let mut probe_rtt = None;
+            if nonce & (1u64 << 63) != 0 {
+                let mut waiters = s.ping_waiters.lock();
+                if let Some(pos) = waiters.iter().position(|(n, _, _)| *n == nonce) {
+                    let (_, sent, tx) = waiters.swap_remove(pos);
+                    let rtt = sent.elapsed();
+                    probe_rtt = Some(rtt);
+                    let _ = tx.send(rtt);
+                }
+            }
+            let rtt_us = if let Some(rtt) = probe_rtt {
+                Some((rtt.as_micros() as u64).max(1))
+            } else {
+                let now = s.now_us();
+                (nonce <= now).then(|| now.saturating_sub(nonce).max(1))
+            };
+            if let Some(rtt_us) = rtt_us {
                 s.rtt_us.store(rtt_us, Ordering::Relaxed);
-                if s.version.load(Ordering::Relaxed) >= FLOW_CONTROL_SINCE && !s.endpoint.is_local() {
+                if s.version.load(Ordering::Relaxed) >= FLOW_CONTROL_SINCE && !s.endpoint.is_direct() {
                     s.send(&ClientMsg::Rtt { rtt_us });
                 }
             }
@@ -2012,6 +2867,131 @@ fn dispatch(s: &Shared, msg: ServerMsg) {
         ServerMsg::RetiredLayout | ServerMsg::RetiredLayouts => log::warn!("goattyd sent a retired layout message"),
         ServerMsg::Error { req: None, message } => log::error!("goattyd: {message}"),
         ServerMsg::Hello { .. } => log::warn!("unexpected second Hello"),
+        ServerMsg::ConnectionToken { token } => {
+            *s.conn_token.lock() = Some(token);
+        }
+        ServerMsg::StreamPolicy { .. } => {}
+        ServerMsg::InputAck { session, ack_seq } => {
+            let sink = {
+                let mut panes = s.panes.lock();
+                panes.get_mut(&session).map(|p| {
+                    p.input.on_ack(ack_seq);
+                    p.sink.clone()
+                })
+            };
+            if let Some(sink) = sink {
+                sink.input_ack(ack_seq);
+            }
+        }
+        ServerMsg::ScreenPatch { session, patch } => {
+            let (epoch, generation) = (patch.epoch, patch.generation);
+            let sink = {
+                let mut panes = s.panes.lock();
+                panes.get_mut(&session).map(|p| {
+                    p.last_epoch = epoch;
+                    p.last_generation = generation;
+                    p.sink.clone()
+                })
+            };
+            if let Some(sink) = sink {
+                sink.screen_patch(patch);
+                s.send(&ClientMsg::StateAck { session, epoch, generation });
+            }
+        }
+        ServerMsg::Resumed { req, session, patch } => {
+            let (epoch, generation) = (patch.epoch, patch.generation);
+            let pending = s.pending.lock().remove(&req);
+            match pending {
+                Some(Pending::Attach { tx, sink, size, session: target, state }) => {
+                    if state.as_ref().is_some_and(|st| st.load(Ordering::Acquire) == ATTACH_CANCELLED) {
+                        return;
+                    }
+                    if let Some(ev) = s.early_size.lock().remove(&session) {
+                        sink.event(ev);
+                    }
+                    sink.screen_patch(patch);
+                    {
+                        let mut panes = s.panes.lock();
+                        let mut attaching = s.attaching.lock();
+                        let committed = state.as_ref().is_none_or(|st| {
+                            st.compare_exchange(ATTACH_ACTIVE, ATTACH_FINISHING, Ordering::AcqRel, Ordering::Acquire).is_ok()
+                        });
+                        if !committed {
+                            return;
+                        }
+                        if let Some((link_gen, id)) = target {
+                            finish_attaching(&mut attaching, link_gen, id);
+                        }
+                        panes.insert(
+                            session,
+                            Pane {
+                                sink,
+                                size,
+                                consumed: 0,
+                                acked: 0,
+                                palette: None,
+                                mode: StreamMode::StateSync,
+                                last_epoch: epoch,
+                                last_generation: generation,
+                                input: InputState::default(),
+                                linked: true,
+                            },
+                        );
+                    }
+                    s.send(&ClientMsg::StateAck { session, epoch, generation });
+                    let _ = tx.send(ServerMsg::Attached { req, session, snapshot: Vec::new() });
+                }
+                Some(Pending::Reattach(_)) => {
+                    let v21 = s.version.load(Ordering::Relaxed) >= LOW_NET_SINCE;
+                    let pane = {
+                        let mut panes = s.panes.lock();
+                        panes.get_mut(&session).map(|p| {
+                            p.consumed = 0;
+                            p.acked = 0;
+                            p.last_epoch = epoch;
+                            p.last_generation = generation;
+                            p.linked = true;
+                            if let Some(colors) = &p.palette {
+                                s.send(&ClientMsg::SetPalette { session, colors: colors.clone() });
+                            }
+                            // Send buffered offline replay UNDER `panes` lock so
+                            // no concurrent `input_v2` can overtake it (C4).
+                            if v21 {
+                                let replay = p.input.take_replay(Instant::now());
+                                for item in replay {
+                                    s.send(&ClientMsg::InputV2 {
+                                        session,
+                                        seq: item.seq,
+                                        flags: item.flags,
+                                        key_id: item.key_id,
+                                        data: item.data,
+                                    });
+                                }
+                            }
+                            p.sink.clone()
+                        })
+                    };
+                    if let Some(sink) = pane {
+                        sink.screen_patch(patch);
+                        sink.event(PaneEvent::Reconnected);
+                        s.send(&ClientMsg::StateAck { session, epoch, generation });
+                    }
+                }
+                _ => log::warn!("unsolicited Resumed for session {session}"),
+            }
+        }
+        ServerMsg::TermEvent { session, event } => {
+            let sink = s.panes.lock().get(&session).map(|p| p.sink.clone());
+            if let Some(sink) = sink {
+                sink.term_event(event);
+            }
+        }
+        ServerMsg::SessionsChanged { seq, list } => {
+            let watchers = s.sessions_watchers.lock().clone();
+            for cb in watchers {
+                cb(seq, list.clone());
+            }
+        }
     }
 }
 
@@ -2113,11 +3093,13 @@ mod tests {
         let (out, out_rx) = flume::unbounded();
         let _ = out.send(WriterCmd::Replace(Box::new(client_w.try_clone().unwrap())));
         let (reconnect_tx, reconnect_rx) = flume::bounded(1);
+        let (heartbeat_wake_tx, heartbeat_wake_rx) = flume::bounded(1);
         let shared = Arc::new(Shared {
             endpoint: Endpoint::command_line("false").unwrap(),
             routes: Mutex::new(vec![Endpoint::command_line("false").unwrap()]),
             route: Mutex::new(Endpoint::command_line("false").unwrap()),
             opts: StreamOpts::LOCAL,
+            history_limit: AtomicU32::new(StreamOpts::LOCAL.history),
             flow_window: AtomicU32::new(StreamOpts::LOCAL.window),
             client_name: "test".into(),
             auto_reconnect: false,
@@ -2127,6 +3109,8 @@ mod tests {
             views: Mutex::new(HashMap::new()),
             left: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            ping_waiters: Mutex::new(Vec::new()),
+            next_ping_nonce: AtomicU64::new(1),
             early_size: Mutex::new(HashMap::new()),
             next_req: AtomicU32::new(1),
             host: Mutex::new(HostInfo::default()),
@@ -2141,10 +3125,27 @@ mod tests {
             epoch: Instant::now(),
             last_rx_us: AtomicU64::new(0),
             rtt_us: AtomicU64::new(42_000),
+            heartbeat_ms: AtomicU64::new(HEARTBEAT.as_millis() as u64),
+            heartbeat_wake_tx,
+            heartbeat_wake_rx,
+            has_byte_counter: AtomicBool::new(false),
+            byte_counter: Mutex::new(None),
+            lineage: generate_lineage(),
+            next_input_seq: AtomicU64::new(0),
+            conn_token: Mutex::new(None),
+            watching_sessions: AtomicBool::new(false),
+            sessions_watchers: Mutex::default(),
+            stream_policy: Mutex::new(None),
+            hedge_in_flight: AtomicBool::new(false),
+            hedge_closer: Mutex::new(None),
+            hedged_link: Mutex::new(None),
+            last_ping_tx_us: AtomicU64::new(0),
+            expect_since_us: AtomicU64::new(0),
             reconnect_tx,
             reconnect_rx,
         });
-        std::thread::spawn(move || writer_loop(out_rx));
+        let w_shared = Arc::downgrade(&shared);
+        std::thread::spawn(move || writer_loop(out_rx, w_shared));
         let mut reader = std::io::BufReader::new(Box::new(client_r) as Box<dyn Read + Send>);
         // Consume the server's Hello as handshake() would.
         assert!(matches!(read_msg::<_, ServerMsg>(&mut reader).unwrap(), ServerMsg::Hello { .. }));
@@ -2213,11 +3214,13 @@ mod tests {
         let (out, out_rx) = flume::unbounded();
         let _ = out.send(WriterCmd::Replace(Box::new(client_w.try_clone().unwrap())));
         let (reconnect_tx, reconnect_rx) = flume::bounded(1);
+        let (heartbeat_wake_tx, heartbeat_wake_rx) = flume::bounded(1);
         let shared = Arc::new(Shared {
             endpoint: Endpoint::command_line("false").unwrap(),
             routes: Mutex::new(vec![Endpoint::command_line("false").unwrap()]),
             route: Mutex::new(Endpoint::command_line("false").unwrap()),
             opts: StreamOpts::REMOTE,
+            history_limit: AtomicU32::new(StreamOpts::REMOTE.history),
             flow_window: AtomicU32::new(StreamOpts::REMOTE.window),
             client_name: "test".into(),
             auto_reconnect: false,
@@ -2227,6 +3230,8 @@ mod tests {
             views: Mutex::new(HashMap::new()),
             left: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
+            ping_waiters: Mutex::new(Vec::new()),
+            next_ping_nonce: AtomicU64::new(1),
             early_size: Mutex::new(HashMap::new()),
             next_req: AtomicU32::new(1),
             host: Mutex::new(HostInfo::default()),
@@ -2241,10 +3246,27 @@ mod tests {
             epoch: Instant::now(),
             last_rx_us: AtomicU64::new(0),
             rtt_us: AtomicU64::new(0),
+            heartbeat_ms: AtomicU64::new(HEARTBEAT.as_millis() as u64),
+            heartbeat_wake_tx,
+            heartbeat_wake_rx,
+            has_byte_counter: AtomicBool::new(false),
+            byte_counter: Mutex::new(None),
+            lineage: generate_lineage(),
+            next_input_seq: AtomicU64::new(0),
+            conn_token: Mutex::new(None),
+            watching_sessions: AtomicBool::new(false),
+            sessions_watchers: Mutex::default(),
+            stream_policy: Mutex::new(None),
+            hedge_in_flight: AtomicBool::new(false),
+            hedge_closer: Mutex::new(None),
+            hedged_link: Mutex::new(None),
+            last_ping_tx_us: AtomicU64::new(0),
+            expect_since_us: AtomicU64::new(0),
             reconnect_tx,
             reconnect_rx,
         });
-        std::thread::spawn(move || writer_loop(out_rx));
+        let w_shared = Arc::downgrade(&shared);
+        std::thread::spawn(move || writer_loop(out_rx, w_shared));
         let mut reader = std::io::BufReader::new(Box::new(client_r) as Box<dyn Read + Send>);
         assert!(matches!(read_msg::<_, ServerMsg>(&mut reader).unwrap(), ServerMsg::Hello { .. }));
         let s = shared.clone();
@@ -2848,5 +3870,125 @@ mod tests {
         drop(conn);
         server_h.join().unwrap();
         reader_h.join().unwrap();
+    }
+
+    #[test]
+    fn ping_probe_measures_rtt_and_tracks_partial_frame_liveness() {
+        let rx_bytes = Arc::new(AtomicU64::new(0));
+        let tx_bytes = Arc::new(AtomicU64::new(0));
+        let (rx_c, tx_c) = (rx_bytes.clone(), tx_bytes.clone());
+
+        let (conn, reader_h, server_h) = mock_connection(move |mut r, mut w| {
+            while let Ok(msg) = read_msg::<_, ClientMsg>(&mut r) {
+                match msg {
+                    ClientMsg::Ping { nonce } => {
+                        w.write_all(&encode(&ServerMsg::Pong { nonce }).unwrap()).unwrap();
+                        w.flush().unwrap();
+                    }
+                    ClientMsg::ListSessions { req } => {
+                        // Stream a large reply in slow chunks so we can verify
+                        // `last_rx_us` updates before the full frame finishes (M2).
+                        let big = ServerMsg::Sessions {
+                            req,
+                            list: (0..200)
+                                .map(|id| SessionInfo {
+                                    id,
+                                    pid: Some(1),
+                                    title: "x".repeat(256),
+                                    cwd: None,
+                                    cols: 80,
+                                    rows: 24,
+                                    attached: 0,
+                                    created_unix: 0,
+                                    process: None,
+                                })
+                                .collect(),
+                        };
+                        let frame = encode(&big).unwrap();
+                        for part in frame.chunks(4096) {
+                            w.write_all(part).unwrap();
+                            w.flush().unwrap();
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+
+        conn.set_byte_counter(Some(Arc::new(move |rx, tx| {
+            rx_c.fetch_add(rx as u64, Ordering::Relaxed);
+            tx_c.fetch_add(tx as u64, Ordering::Relaxed);
+        })));
+
+        let rtt = conn.ping(Duration::from_secs(2)).unwrap();
+        assert!(rtt < Duration::from_secs(1));
+        assert!(conn.recently_received(Duration::from_secs(1)));
+
+        // Set last_rx_us back into the past and ensure partial frame reads refresh it.
+        conn.shared.last_rx_us.store(0, Ordering::Relaxed);
+        let sessions = conn.list_sessions().unwrap();
+        assert_eq!(sessions.len(), 200);
+        assert!(conn.shared.last_rx_us.load(Ordering::Relaxed) > 0, "bytes read must refresh last_rx_us");
+        assert!(rx_bytes.load(Ordering::Relaxed) > 50_000, "rx bytes should be counted");
+        assert!(tx_bytes.load(Ordering::Relaxed) > 0, "tx bytes should be counted");
+
+        drop(conn);
+        server_h.join().unwrap();
+        reader_h.join().unwrap();
+    }
+
+    #[test]
+    fn input_state_gates_repeats_under_congestion_and_replays_typed_text_after_blackout() {
+        let mut st = InputState::default();
+        let next_seq = AtomicU64::new(0);
+        let t0 = Instant::now();
+        let srtt = Duration::from_millis(400);
+
+        // Press is never gated.
+        assert_eq!(st.admit(&next_seq, b"a", InputFlags::NONE, None, true, srtt, t0), AdmitResult::Send(1));
+
+        // Repeats at 33 ms cadence on 400 ms RTT (+ 50 ms ack delay): cap = ceil(450/33)+2 = 16.
+        let mut t = t0;
+        let mut admitted = 0;
+        for _ in 0..30 {
+            t += Duration::from_millis(33);
+            if matches!(st.admit(&next_seq, b"j", InputFlags::REPEAT, None, true, srtt, t), AdmitResult::Send(_)) {
+                admitted += 1;
+            }
+        }
+        assert!(admitted <= 17, "repeats must be bounded by RTT cap, got {admitted}");
+
+        // Overdue stall (> 2 * (srtt + 50 ms) = 900 ms): repeats freeze immediately,
+        // but Press, Release, and URGENT are never dropped.
+        let stalled = t0 + Duration::from_millis(950);
+        assert_eq!(st.admit(&next_seq, b"j", InputFlags::REPEAT, None, true, srtt, stalled), AdmitResult::Shed);
+        assert!(matches!(st.admit(&next_seq, b"b", InputFlags::NONE, None, true, srtt, stalled), AdmitResult::Send(_)));
+        assert!(matches!(st.admit(&next_seq, b"\x1b[106;1:3u", InputFlags::RELEASE, Some(106), true, srtt, stalled), AdmitResult::Send(_)));
+
+        // Urgent Ctrl+C sheds queued REPEATs while preserving intentional typed text ("a", "b").
+        let AdmitResult::Send(u_seq) = st.admit(&next_seq, b"\x03", InputFlags::URGENT, None, true, srtt, stalled) else {
+            panic!("URGENT must be admitted");
+        };
+        assert!(!st.unacked.iter().any(|e| e.flags.contains(InputFlags::REPEAT)), "URGENT must drop queued repeats");
+        assert!(st.unacked.iter().any(|e| e.data == b"a"), "URGENT must preserve typed text");
+        assert!(st.unacked.iter().any(|e| e.data == b"b"), "URGENT must preserve typed text");
+
+        // Ack up to u_seq clears everything.
+        st.on_ack(u_seq);
+        assert!(st.unacked.is_empty());
+
+        // Blackout (online=false): repeats are dropped, typed text buffers
+        // and replays in exact order on reconnect.
+        assert_eq!(st.admit(&next_seq, b"j", InputFlags::REPEAT, None, false, srtt, stalled), AdmitResult::Shed);
+        let AdmitResult::Buffer(b1) = st.admit(&next_seq, b"l", InputFlags::NONE, None, false, srtt, stalled) else { panic!() };
+        let AdmitResult::Buffer(b2) = st.admit(&next_seq, b"s", InputFlags::NONE, None, false, srtt, stalled) else { panic!() };
+        let AdmitResult::Buffer(b3) = st.admit(&next_seq, b"\r", InputFlags::NONE, None, false, srtt, stalled) else { panic!() };
+        // H6: 64 KiB cap refuses new input offline instead of dropping earlier text.
+        let huge = vec![b'x'; MAX_BUFFERED_INPUT_BYTES];
+        assert_eq!(st.admit(&next_seq, &huge, InputFlags::NONE, None, false, srtt, stalled), AdmitResult::BufferFull);
+        let replay = st.take_replay(stalled + Duration::from_secs(3));
+        assert_eq!(replay.iter().map(|r| r.seq).collect::<Vec<_>>(), vec![b1, b2, b3]);
+        assert_eq!(replay.iter().map(|r| r.data.as_slice()).collect::<Vec<_>>(), vec![b"l".as_slice(), b"s", b"\r"]);
     }
 }
