@@ -13,7 +13,7 @@ use crate::login::Live;
 use crate::runtime;
 use crate::shell::{Forwarding, Size};
 
-/// Messages (at most 32 KiB each) waiting for a reader. A reader that stops
+/// Messages (at most [`CHUNK`] each) waiting for a reader. A reader that stops
 /// reading stops the host, through SSH's flow control.
 const QUEUE: usize = 64;
 const CHUNK: usize = 32 << 10;
@@ -113,6 +113,16 @@ impl Control {
     }
 }
 
+/// Hand output to its reader. russh joins what waited into messages of up to a
+/// whole receive window (2 MiB): in pieces, [`QUEUE`] still limits the memory.
+async fn pass(to: &mpsc::Sender<Vec<u8>>, data: &[u8]) {
+    for piece in data.chunks(CHUNK) {
+        if to.send(piece.to_vec()).await.is_err() {
+            return;
+        }
+    }
+}
+
 /// Drive `channel`, on which `exec` was requested. `live` keeps the login
 /// (and its jump hosts) up as long as the command runs.
 pub(crate) fn start(channel: Channel<Msg>, live: Arc<Live>, forwarding: Option<Forwarding>) -> Exec {
@@ -152,8 +162,8 @@ pub(crate) fn start(channel: Channel<Msg>, live: Arc<Live>, forwarding: Option<F
             while let Some(msg) = reader.wait().await {
                 match msg {
                     // A reader that is gone doesn't end the command.
-                    ChannelMsg::Data { data } => drop(out_tx.send(data.to_vec()).await),
-                    ChannelMsg::ExtendedData { data, ext: 1 } => drop(err_tx.send(data.to_vec()).await),
+                    ChannelMsg::Data { data } => pass(&out_tx, &data).await,
+                    ChannelMsg::ExtendedData { data, ext: 1 } => pass(&err_tx, &data).await,
                     ChannelMsg::ExitStatus { exit_status } => code = Some(exit_status as i32),
                     ChannelMsg::ExitSignal { signal_name, error_message, .. } => {
                         let _ = err_tx.send(format!("killed by {signal_name:?} {error_message}\n").into_bytes()).await;
@@ -188,4 +198,29 @@ pub(crate) fn start(channel: Channel<Msg>, live: Arc<Live>, forwarding: Option<F
 
     let stdout = |rx| Stdout { rx, now: io::Cursor::default() };
     Exec { stdin: Stdin(in_tx), stdout: stdout(out_rx), stderr: stdout(err_rx), control }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joined_output_waits_in_small_pieces() {
+        runtime().block_on(async {
+            let (tx, mut rx) = mpsc::channel(QUEUE);
+            let window: Vec<u8> = (0..2_000_001u32).map(|n| n as u8).collect();
+            pass(&tx, &window).await;
+            drop(tx);
+            let mut all = Vec::new();
+            while let Some(piece) = rx.recv().await {
+                assert!(piece.len() <= CHUNK);
+                all.extend(piece);
+            }
+            assert!(all == window);
+            // A reader that is gone holds nothing up.
+            let (tx, rx) = mpsc::channel(1);
+            drop(rx);
+            pass(&tx, &window).await;
+        });
+    }
 }
