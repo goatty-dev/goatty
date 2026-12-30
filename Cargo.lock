@@ -2764,7 +2764,7 @@ dependencies = [
 
 [[package]]
 name = "gm-cli"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -2781,7 +2781,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-app"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -2822,7 +2822,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-client"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "flume",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-config"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anstream",
  "anstyle",
@@ -2852,7 +2852,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-daemon"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2882,7 +2882,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-mobile-core"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "flume",
@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-mobile-ffi"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "android_logger",
  "goatty-mobile-core",
@@ -2920,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-net"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-plain"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "flume",
@@ -2955,7 +2955,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-plugin"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anstream",
  "anstyle",
@@ -2982,7 +2982,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-proto"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "postcard",
@@ -2995,7 +2995,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-shell"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "clap",
@@ -3021,7 +3021,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-ssh"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "data-encoding",
  "hmac 0.13.0",
@@ -3037,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "goatty-term"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -8004,7 +8004,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.4.8-rc.1"
+version = "0.4.8-rc.2"
 dependencies = [
  "uniffi",
 ]
