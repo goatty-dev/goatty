@@ -114,7 +114,7 @@ jni 0.22.5: MIT OR Apache-2.0
 jni-sys 0.4.1: MIT OR Apache-2.0
 keccak 0.2.2: Apache-2.0 OR MIT
 kem 0.3.0: Apache-2.0 OR MIT
-libc 0.2.191: MIT OR Apache-2.0
+libc 0.2.192: MIT OR Apache-2.0
 linux-raw-sys 0.12.1: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 lock_api 0.4.14: MIT OR Apache-2.0
 lock_api 0.5.0: MIT OR Apache-2.0
@@ -146,7 +146,7 @@ pbkdf2 0.13.0: MIT OR Apache-2.0
 pem-rfc7468 1.0.0: Apache-2.0 OR MIT
 phf 0.13.1: MIT
 phf_shared 0.13.1: MIT
-pin-project-lite 0.2.17: Apache-2.0 OR MIT
+pin-project-lite 0.2.19: Apache-2.0 OR MIT
 pkcs1 0.8.0: Apache-2.0 OR MIT
 pkcs5 0.8.1: Apache-2.0 OR MIT
 pkcs8 0.11.0: Apache-2.0 OR MIT
@@ -219,7 +219,7 @@ subtle 2.6.1: BSD-3-Clause
 tar 0.4.47: MIT OR Apache-2.0
 tempfile 3.27.0: MIT OR Apache-2.0
 thiserror 1.0.69: MIT OR Apache-2.0
-thiserror 2.0.21: MIT OR Apache-2.0
+thiserror 2.0.27: MIT OR Apache-2.0
 tiff 0.11.3: MIT
 tokio 1.55.1: MIT
 toml 1.2.3+spec-1.1.0: MIT OR Apache-2.0
@@ -244,13 +244,13 @@ winnow 1.0.5: MIT
 wnaf 0.14.1: Apache-2.0 OR MIT
 xattr 1.7.0: MIT OR Apache-2.0
 zerocopy 0.8.63: BSD-2-Clause OR Apache-2.0 OR MIT
-zeroize 1.9.1: Apache-2.0 OR MIT
+zeroize 1.9.2: Apache-2.0 OR MIT
 zip 9.9.0: MIT
 zlib-rs 0.6.8: Zlib
 zmij 1.0.23: MIT
-zstd 0.14.5: BSD-3-Clause
-zstd-safe 8.4.0: BSD-3-Clause
-zstd-sys 2.2.0+zstd.1.6.0: BSD-3-Clause AND BSD-2-Clause
+zstd 0.14.6: BSD-3-Clause
+zstd-safe 8.5.0: BSD-3-Clause
+zstd-sys 2.2.1+zstd.1.6.0: BSD-3-Clause AND BSD-2-Clause
 zune-core 0.5.3: MIT OR Apache-2.0 OR Zlib
 zune-jpeg 0.5.15: MIT OR Apache-2.0 OR Zlib
 
@@ -273,7 +273,7 @@ OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ----------------------------------------
 
-For adler2 2.0.1, anyhow 1.0.105, camino 1.2.6, cargo-platform 0.3.5, cargo_metadata 0.23.1, fastrand 2.5.0, flume 0.12.0, group 0.14.0, itoa 1.0.18, linux-raw-sys 0.12.1, once_cell 1.21.4, pin-project-lite 0.2.17, rsa 0.10.0, rustc-hash 2.1.3, rustix 1.1.6, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, simd_cesu8 1.2.1, siphasher 1.0.4, thiserror 1.0.69, thiserror 2.0.21, typed-path 0.13.0, winnow 1.0.5, zmij 1.0.23:
+For adler2 2.0.1, anyhow 1.0.105, camino 1.2.6, cargo-platform 0.3.5, cargo_metadata 0.23.1, fastrand 2.5.0, flume 0.12.0, group 0.14.0, itoa 1.0.18, linux-raw-sys 0.12.1, once_cell 1.21.4, pin-project-lite 0.2.19, rsa 0.10.0, rustc-hash 2.1.3, rustix 1.1.6, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, simd_cesu8 1.2.1, siphasher 1.0.4, thiserror 1.0.69, thiserror 2.0.27, typed-path 0.13.0, winnow 1.0.5, zmij 1.0.23:
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -538,7 +538,7 @@ DEALINGS IN THE SOFTWARE.
 
 ----------------------------------------
 
-For aead 0.5.2, aead 0.6.1, aes 0.9.4, aes-gcm 0.11.1, argon2 0.6.0, base16ct 1.0.0, base64 0.23.1, base64ct 1.8.3, bcrypt-pbkdf 0.11.0, bitflags 2.13.2, blake2 0.11.0, block-buffer 0.12.1, block-padding 0.4.2, blowfish 0.10.0, bytemuck 1.25.2, camino 1.2.6, cbc 0.2.1, cfg-if 1.0.5, chacha20 0.10.2, chacha20 0.9.1, chacha20poly1305 0.10.1, cipher 0.4.4, cipher 0.5.3, cmov 0.5.4, const-oid 0.10.2, cpubits 0.1.1, cpufeatures 0.3.1, crypto-bigint 0.7.12, crypto-common 0.1.7, crypto-common 0.2.2, crypto-primes 0.7.2, ctr 0.10.1, ctutils 0.4.9, der 0.8.3, digest 0.11.3, downcast-rs 1.2.1, elliptic-curve 0.14.3, equivalent 1.0.3, errno 0.3.14, fastrand 2.5.0, ff 0.14.0, filetime 0.2.29, flate2 1.1.11, flume 0.12.0, ghash 0.6.0, gif 0.14.2, group 0.14.0, hash32 0.2.1, hashbrown 0.17.1, heapless 0.7.17, heck 0.5.0, hex-literal 1.1.0, hkdf 0.13.0, hmac 0.13.0, hybrid-array 0.4.15, indexmap 2.14.2, inout 0.1.4, inout 0.2.6, keccak 0.2.2, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, lzma-rust2 0.26.1, ml-kem 0.3.7, module-lattice 0.2.7, num-bigint 0.5.1, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, opaque-debug 0.3.1, p256 0.14.0, p384 0.14.0, p521 0.14.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, pbkdf2 0.13.0, pem-rfc7468 1.0.0, pkcs1 0.8.0, pkcs5 0.8.1, pkcs8 0.11.0, png 0.18.1, poly1305 0.8.0, poly1305 0.9.1, polyval 0.7.3, postcard 1.2.0, primefield 0.14.0, primeorder 0.14.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rsa 0.10.0, rustix 1.1.6, salsa20 0.11.0, scopeguard 1.2.0, scrypt 0.12.0, sec1 0.8.1, sha1 0.11.0, sha2 0.11.3, sha3 0.12.0, shake 0.1.0, shell-words 1.1.1, signature 3.0.0, simd_cesu8 1.2.1, similar 3.3.0, siphasher 1.0.4, smallvec 1.16.5, socket2 0.6.7, spki 0.8.1, sponge-cursor 0.1.0, ssh-cipher 0.4.0, ssh-encoding 0.4.3, ssh-key 0.7.1, stable_deref_trait 1.2.1, static_assertions 1.1.0, tar 0.4.47, tempfile 3.27.0, ucd-trie 0.1.7, unicode-width 0.2.3, universal-hash 0.5.1, universal-hash 0.6.1, weezl 0.1.12, wnaf 0.14.1, xattr 1.7.0, zeroize 1.9.1, zune-core 0.5.3, zune-jpeg 0.5.15:
+For aead 0.5.2, aead 0.6.1, aes 0.9.4, aes-gcm 0.11.1, argon2 0.6.0, base16ct 1.0.0, base64 0.23.1, base64ct 1.8.3, bcrypt-pbkdf 0.11.0, bitflags 2.13.2, blake2 0.11.0, block-buffer 0.12.1, block-padding 0.4.2, blowfish 0.10.0, bytemuck 1.25.2, camino 1.2.6, cbc 0.2.1, cfg-if 1.0.5, chacha20 0.10.2, chacha20 0.9.1, chacha20poly1305 0.10.1, cipher 0.4.4, cipher 0.5.3, cmov 0.5.4, const-oid 0.10.2, cpubits 0.1.1, cpufeatures 0.3.1, crypto-bigint 0.7.12, crypto-common 0.1.7, crypto-common 0.2.2, crypto-primes 0.7.2, ctr 0.10.1, ctutils 0.4.9, der 0.8.3, digest 0.11.3, downcast-rs 1.2.1, elliptic-curve 0.14.3, equivalent 1.0.3, errno 0.3.14, fastrand 2.5.0, ff 0.14.0, filetime 0.2.29, flate2 1.1.11, flume 0.12.0, ghash 0.6.0, gif 0.14.2, group 0.14.0, hash32 0.2.1, hashbrown 0.17.1, heapless 0.7.17, heck 0.5.0, hex-literal 1.1.0, hkdf 0.13.0, hmac 0.13.0, hybrid-array 0.4.15, indexmap 2.14.2, inout 0.1.4, inout 0.2.6, keccak 0.2.2, linux-raw-sys 0.12.1, lock_api 0.4.14, lock_api 0.5.0, log 0.4.35, lzma-rust2 0.26.1, ml-kem 0.3.7, module-lattice 0.2.7, num-bigint 0.5.1, num-integer 0.1.47, num-traits 0.2.19, once_cell 1.21.4, opaque-debug 0.3.1, p256 0.14.0, p384 0.14.0, p521 0.14.1, parking_lot 0.12.5, parking_lot 0.13.0, parking_lot_core 0.10.0, parking_lot_core 0.9.12, pbkdf2 0.13.0, pem-rfc7468 1.0.0, pkcs1 0.8.0, pkcs5 0.8.1, pkcs8 0.11.0, png 0.18.1, poly1305 0.8.0, poly1305 0.9.1, polyval 0.7.3, postcard 1.2.0, primefield 0.14.0, primeorder 0.14.0, regex 1.13.2, regex-automata 0.4.19, regex-syntax 0.8.12, rsa 0.10.0, rustix 1.1.6, salsa20 0.11.0, scopeguard 1.2.0, scrypt 0.12.0, sec1 0.8.1, sha1 0.11.0, sha2 0.11.3, sha3 0.12.0, shake 0.1.0, shell-words 1.1.1, signature 3.0.0, simd_cesu8 1.2.1, similar 3.3.0, siphasher 1.0.4, smallvec 1.16.5, socket2 0.6.7, spki 0.8.1, sponge-cursor 0.1.0, ssh-cipher 0.4.0, ssh-encoding 0.4.3, ssh-key 0.7.1, stable_deref_trait 1.2.1, static_assertions 1.1.0, tar 0.4.47, tempfile 3.27.0, ucd-trie 0.1.7, unicode-width 0.2.3, universal-hash 0.5.1, universal-hash 0.6.1, weezl 0.1.12, wnaf 0.14.1, xattr 1.7.0, zeroize 1.9.2, zune-core 0.5.3, zune-jpeg 0.5.15:
 
 Apache License
                         Version 2.0, January 2004
@@ -1809,7 +1809,7 @@ Apache License
 
 ----------------------------------------
 
-For anyhow 1.0.105, constant_time_eq 0.6.1, fdeflate 0.3.7, half 2.7.1, image 0.25.10, image-webp 0.2.4, itoa 1.0.18, libc 0.2.191, miniz_oxide 0.8.9, miniz_oxide 0.9.1, pin-project-lite 0.2.17, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, simdutf8 0.1.5, thiserror 1.0.69, thiserror 2.0.21, typed-path 0.13.0, utf8parse 0.2.2:
+For anyhow 1.0.105, constant_time_eq 0.6.1, fdeflate 0.3.7, half 2.7.1, image 0.25.10, image-webp 0.2.4, itoa 1.0.18, libc 0.2.192, miniz_oxide 0.8.9, miniz_oxide 0.9.1, pin-project-lite 0.2.19, rustc-hash 2.1.3, semver 1.0.28, serde 1.0.230, serde_bytes 0.11.19, serde_core 1.0.230, serde_json 1.0.157, serde_path_to_error 0.1.20, simdutf8 0.1.5, thiserror 1.0.69, thiserror 2.0.27, typed-path 0.13.0, utf8parse 0.2.2:
 
 Apache License
                         Version 2.0, January 2004
@@ -4832,7 +4832,7 @@ SOFTWARE.
 
 ----------------------------------------
 
-For keccak 0.2.2, zeroize 1.9.1:
+For keccak 0.2.2, zeroize 1.9.2:
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
 
@@ -4880,7 +4880,7 @@ limitations under the License.
 
 ----------------------------------------
 
-For libc 0.2.191:
+For libc 0.2.192:
 
 Copyright (c) The Rust Project Developers
 
@@ -8125,7 +8125,7 @@ freely, subject to the following restrictions:
 
 ----------------------------------------
 
-For zstd 0.14.5, zstd-safe 8.4.0, zstd-sys 2.2.0+zstd.1.6.0:
+For zstd 0.14.6, zstd-safe 8.5.0, zstd-sys 2.2.1+zstd.1.6.0:
 
 BSD 3-Clause License
 
@@ -8158,7 +8158,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------
 
-For zstd-sys 2.2.0+zstd.1.6.0:
+For zstd-sys 2.2.1+zstd.1.6.0:
 
 The decoders for legacy formats, in zstd/lib/legacy/, include code under the
 2-clause BSD license:
@@ -8192,7 +8192,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ----------------------------------------
 
-For zstd-sys 2.2.0+zstd.1.6.0:
+For zstd-sys 2.2.1+zstd.1.6.0:
 
 The auto-generated bindings are under the 3-clause BSD license:
 
