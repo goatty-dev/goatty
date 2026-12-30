@@ -1245,6 +1245,39 @@ fn fzf_tab_does_not_wait_for_a_key() {
     let _ = sh.input.write(b"exit\r");
 }
 
+/// #708: fzf-tab makes its menu as high as its matches plus 2 lines, and a
+/// preview below the list left none of them for the matches. A menu with a
+/// preview gets a minimum height; one without stays small; in a terminal too
+/// short for both, a preview below starts hidden. Looks the styles up the way
+/// fzf-tab 1.3.0's `-ftb-fzf` does (same locals, same order).
+#[test]
+fn fzf_tab_leaves_room_for_the_matches_next_to_a_preview() {
+    let Some(zsh) = zsh() else { return };
+    let init = Path::new(env!("CARGO_MANIFEST_DIR")).join("plugins/fzf-tab/zsh/init.zsh");
+    let script = r#"
+        typeset -A goatty_settings=(previews false)
+        source $1
+        menu() {
+          local fzf_preview=$1 fzf_min_height
+          local -a fzf_flags=(--mine)
+          zstyle -s ':fzf-tab:complete:cd:argument-rest' fzf-min-height fzf_min_height || fzf_min_height=unset
+          print -r -- "$LINES:$fzf_min_height:$fzf_flags"
+        }
+        LINES=30; menu 'eza $realpath'; menu ''
+        LINES=8; menu 'eza $realpath'; menu ''
+        zstyle ':fzf-tab:*' fzf-min-height 20; menu 'eza $realpath'
+    "#;
+    let out = Command::new(zsh).args(["-fc", script, "zsh"]).arg(init).output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "30:12:--mine\n30:0:--mine\n\
+         8:12:--mine --preview-window=right:60%,border-left,wrap,<80(hidden)\n8:0:--mine\n\
+         8:20:--mine\n",
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// #599: a system fzf older than goatty's plugin needs (0.48: `fzf --zsh`,
 /// --walker; Ubuntu 24.04 ships 0.44) gives way to goatty's own copy, put
 /// first on PATH; without one, the fzf plugin stays off.

@@ -16,6 +16,22 @@ zstyle ':fzf-tab:*' continuous-trigger '/'
 # Your own FZF_DEFAULT_OPTS apply here too.
 zstyle ':fzf-tab:*' use-fzf-default-opts yes
 
+# Room for the matches next to a preview (#708). fzf-tab makes the menu as
+# high as its matches plus 2 lines, but a preview below the list (narrow
+# panes, Ctrl+/, kill) takes its lines from that, so with a few matches none
+# of them showed. `-e` runs this when fzf-tab looks the style up, after it
+# read fzf_preview and fzf_flags (its `-ftb-fzf`'s locals): a menu with a
+# preview gets at least 12 lines, any other stays as small as its matches.
+# fzf-tab caps the menu at two thirds of the terminal; in one with under 9
+# lines that can't hold both, so a preview that would go below starts hidden
+# instead (Ctrl+/ shows it).
+zstyle -e ':fzf-tab:*' fzf-min-height '
+  reply=(0)
+  if [[ -n ${fzf_preview-} ]]; then
+    reply=(12)
+    (( LINES >= 9 )) || fzf_flags+=("--preview-window=right:60%,border-left,wrap,<80(hidden)")
+  fi'
+
 # Keys typed after Tab, read without blocking (#615). Before opening fzf,
 # fzf-tab adds what's waiting on the terminal to the query with
 # `dd iflag=nonblock < /dev/tty`, but not every dd honors nonblock: uutils
