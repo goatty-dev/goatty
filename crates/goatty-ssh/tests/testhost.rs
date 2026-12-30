@@ -325,6 +325,42 @@ fn large_transfers_and_parallel_commands() {
     eprintln!("64 MB in {:?}", start.elapsed());
 }
 
+/// A command nobody reads stops at the host, and only that one.
+#[test]
+#[ignore = "needs testhost"]
+fn an_unread_command_holds_up_nothing_else() {
+    let s = setup(vec![hop("dev", 2200)], User { credentials: vec![password()], ..trusting() });
+    let count = "i=0; while [ $i -lt 40 ]; do head -c 1048576 /dev/zero; i=$((i+1)); echo $i > /tmp/sent; done";
+    let mut unread = s.login.exec(count, true).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let sent = || output(&s.login, "cat /tmp/sent").0.trim().parse::<u32>().unwrap();
+    let before = sent();
+    // What waits here and in russh, and the host's own buffers.
+    assert!((1..=12).contains(&before), "{before} MB sent to nobody");
+    assert_eq!(output(&s.login, "head -c 20000000 /dev/zero | tr '\\0' x").0.len(), 20_000_000);
+    assert_eq!(sent(), before);
+    let mut all = Vec::new();
+    unread.stdout.read_to_end(&mut all).unwrap();
+    assert_eq!((all.len(), unread.control.wait(Duration::from_secs(5))), (40 << 20, Some(0)));
+}
+
+/// Only a large DH group, and new keys after every megabyte.
+#[test]
+#[ignore = "needs testhost"]
+fn a_hardened_host() {
+    let hardened = Hop::new("hardened", "127.0.0.1", 2301, "dev");
+    let s = setup(vec![hop("dev", 2200), hardened], User { credentials: vec![password()], ..trusting() });
+    let mut e = s.login.exec("cat", true).unwrap();
+    let data: Vec<u8> = (0..8_000_000u32).map(|n| (n.wrapping_mul(31) >> 3) as u8).collect();
+    let sent = data.clone();
+    let writer = std::thread::spawn(move || e.stdin.write_all(&sent).unwrap());
+    let mut back = Vec::new();
+    e.stdout.read_to_end(&mut back).unwrap();
+    writer.join().unwrap();
+    assert!(back == data);
+    assert_eq!(s.user.host_questions.lock().len(), 2, "one per host, not per key exchange");
+}
+
 #[test]
 #[ignore = "needs testhost"]
 fn kill_and_reset_unblock() {

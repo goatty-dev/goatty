@@ -108,7 +108,7 @@ You would still write a lot of Kotlin: the whole Android app is Kotlin.
 
 | Need | Choice | Why |
 |---|---|---|
-| SSH | [russh](https://github.com/warp-tech/russh) 0.66, Apache-2.0 | Pure Rust, used by Termix and Retty on both platforms. Its `Signer` trait lets a key stay in Keystore or Secure Enclave, and `connect_stream` makes jump hosts simple |
+| SSH | [russh](https://github.com/warp-tech/russh) 0.67, Apache-2.0 | Pure Rust, used by Termix and Retty on both platforms. Its `Signer` trait lets a key stay in Keystore or Secure Enclave, and `connect_stream` makes jump hosts simple |
 | Bridge | [UniFFI](https://github.com/mozilla/uniffi-rs) 0.33, MPL-2.0 | Generates both Kotlin and Swift |
 | Terminal | `goatty-term` (rio-vt) | Same engine as the desktop and the daemon |
 

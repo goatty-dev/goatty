@@ -6,9 +6,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
-use russh::Preferred;
 use russh::client::{self, Handle};
 use russh::keys::{Algorithm, PublicKeyOrCertificate};
+use russh::{Preferred, kex};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
 use zeroize::Zeroizing;
@@ -647,15 +647,14 @@ impl Login {
             failed: failed.clone(),
             confirmed: confirmed.clone(),
         };
-        let config = Arc::new(client::Config {
-            client_id: russh::SshId::Standard(std::borrow::Cow::Borrowed(concat!("SSH-2.0-goatty_mobile_", env!("CARGO_PKG_VERSION")))),
-            // goattyd's own ping notices a dead link much sooner; this is for
-            // logins without a running command.
-            keepalive_interval: Some(Duration::from_secs(45)),
-            keepalive_max: 2,
-            preferred: preferred(&self.0.host_keys.algorithms(&hop.host, hop.port)),
-            ..client::Config::default()
-        });
+        let mut config = client::Config::default();
+        config.client_id = russh::SshId::Standard(std::borrow::Cow::Borrowed(concat!("SSH-2.0-goatty_mobile_", env!("CARGO_PKG_VERSION"))));
+        // goattyd's own ping notices a dead link much sooner; this is for
+        // logins without a running command.
+        config.keepalive_interval = Some(Duration::from_secs(45));
+        config.keepalive_max = 2;
+        config.preferred = preferred(&self.0.host_keys.algorithms(&hop.host, hop.port));
+        let config = Arc::new(config);
         let connected = clock.limit(&hop.host, HANDSHAKE_TIMEOUT, client::connect_stream(config, stream, events)).await;
         // Our own reason says more than "disconnected".
         let ours = failed.lock().take();
@@ -673,6 +672,13 @@ impl Login {
 /// russh's algorithms, with the host key types we have for this host first.
 fn preferred(known: &[Algorithm]) -> Preferred {
     let mut p = Preferred::DEFAULT;
+    // russh leaves out the large fixed groups because they cost a server much
+    // CPU time. For us it's one exchange per login, and some hardened hosts
+    // offer nothing else. In OpenSSH's order: before group 14.
+    let mut kex = p.kex.into_owned();
+    let at = kex.iter().position(|k| *k == kex::DH_G14_SHA256).unwrap_or(0);
+    kex.splice(at..at, [kex::DH_G16_SHA512, kex::DH_G18_SHA512]);
+    p.kex = kex.into();
     if !known.is_empty() {
         // An RSA key is one key with several signature algorithms.
         let is_known =
@@ -699,6 +705,14 @@ mod tests {
         assert_eq!(p.key.len(), Preferred::DEFAULT.key.len());
         let p = preferred(&[Algorithm::Rsa { hash: None }]);
         assert!(p.key[..2].iter().all(|a| matches!(a, Algorithm::Rsa { hash: Some(_) })), "{:?}", p.key);
+    }
+
+    #[test]
+    fn large_groups_are_offered_after_the_quick_exchanges() {
+        let kex = preferred(&[]).kex;
+        let at = |name| kex.iter().position(|k| *k == name).unwrap();
+        assert!(at(kex::CURVE25519) < at(kex::DH_GEX_SHA256) && at(kex::DH_GEX_SHA256) < at(kex::DH_G16_SHA512));
+        assert_eq!([at(kex::DH_G18_SHA512), at(kex::DH_G14_SHA256)], [at(kex::DH_G16_SHA512) + 1, at(kex::DH_G16_SHA512) + 2]);
     }
 
     #[test]

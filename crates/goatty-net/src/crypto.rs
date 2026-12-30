@@ -265,7 +265,7 @@ pub struct EncryptedReader<R> {
 
 impl<R: Read> EncryptedReader<R> {
     fn new(inner: R, mut key: [u8; 32]) -> Self {
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+        let cipher = ChaCha20Poly1305::new(<&Key>::from(&key));
         key.zeroize();
         Self { inner, cipher, seq: 0, buf: Vec::new(), pos: 0, poisoned: false }
     }
@@ -350,7 +350,7 @@ pub struct EncryptedWriter<W> {
 
 impl<W: Write> EncryptedWriter<W> {
     fn new(inner: W, mut key: [u8; 32]) -> Self {
-        let cipher = ChaCha20Poly1305::new(Key::from_slice(&key));
+        let cipher = ChaCha20Poly1305::new(<&Key>::from(&key));
         key.zeroize();
         Self { inner, cipher, seq: 0 }
     }

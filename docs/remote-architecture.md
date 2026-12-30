@@ -334,6 +334,21 @@ Measured with `netbench` (`RESTORE_PANES=8 RESTORE_LINES=2000 CONTEND_PANES=2`, 
 
 On `slow 2m` (skip-and-resync, 197 MB of `Output` frames skipped while `rio-vt` still parses all 200 MB), default musl stayed at 40 MiB RSS, confirming the retention came from per-chunk frame churn rather than terminal scrollback. With `mimalloc`, post-flood RSS stays flat at 56 MiB from 200 to 400 MB (and drops from 107 MiB peak to 92 MiB once contended flooders exit; ~20 MiB of the baseline on this host is `AnonHugePages` under `thp=always`).
 
+**mimalloc 0.1.52 → 3.7.3 (#710).** Both crates contain mimalloc v3 (3.3.2 and 3.7.3). Same `netbench` settings, medians, old and new in turn; `x86_64-linux` `--profile dist` with Zig 0.17.1 on an i3-7100T with other programs running, so compare the columns with each other and not with the table above:
+
+| | Rounds | 0.1.52 | 3.7.3 |
+|---|---|---|---|
+| Echo p50 / p90 after a restore, `local` | 14 | 0.27 / 0.55 ms | 0.27 / 0.54 ms |
+| Echo p50 / p90, `proxy` | 5 | 0.27 / 0.29 ms | 0.27 / 0.28 ms |
+| 200 MB flood, `local` / `proxy` / `slow 2m` | 5 / 5 / 3 | 2.48 / 2.34 / 1.68 s | 2.21 / 2.39 / 1.69 s |
+| 8-pane 2000-line restore (seq → pipe), `local` | 14 | 62.4 → 36.7 ms | 61.2 → 31.3 ms |
+| RSS after that restore | 14 | 108 MiB | 84 MiB |
+| RSS after 100 / 200 / 400 MB flood | 3 | 49 / 48 / 47 MiB | 48 / 50 / 52 MiB |
+| RSS after restore, flood and 2 killed flooders, `local` / `proxy` | 5 | 92 / 94 MiB | 96 / 102 MiB |
+| `goattyd` size | | 21.39 MB | 21.54 MB |
+
+Speed is the same within the noise. A restore leaves 24 MiB less behind, the heaviest mixed run 4–8 MiB more, and memory still stays flat as floods grow.
+
 ### Workspace live sync and background workspaces (#215)
 
 Measured with netbench's sync phase (two windows on two connections show one workspace; one saves a layout with a renamed tab 50 times, the other hears each save) and its background phase (`BG_PANES` sessions on the connection, each printing a log line every 100 ms, the client feeding their mirror terminals for 5 s without rendering, as for a parked workspace), on an i7-14700HX:
