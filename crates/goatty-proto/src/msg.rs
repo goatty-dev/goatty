@@ -110,7 +110,8 @@ pub const MULTI_HOST_WORKSPACES_SINCE: u32 = 20;
 /// (`WatchSessions` / `SessionsChanged`).
 pub const LOW_NET_SINCE: u32 = 21;
 
-/// v22: the host's icon and color (`ServerMsg::HostLook`).
+/// v22: the host's icon and color (`ClientMsg::WatchLook` /
+/// `ServerMsg::HostLook`).
 pub const HOST_LOOK_SINCE: u32 = 22;
 
 /// The size of each `InstallDaemon` part a client sends: small enough that
@@ -718,6 +719,8 @@ pub enum ClientMsg {
     WatchSessions {
         enabled: bool,
     },
+    /// v22: send `ServerMsg::HostLook` now and whenever it changes. No reply.
+    WatchLook,
 }
 
 /// v21: how the daemon delivers updates for a subscribed session.
@@ -1248,7 +1251,7 @@ pub enum ServerMsg {
         list: Vec<SessionInfo>,
     },
     /// v22: this host's icon and color, `goatty_net::look::LookMsg` as JSON.
-    /// Sent after `Hello` and to every connection when it changes. Clients
+    /// For connections that sent `WatchLook`, and again when it changes. Clients
     /// change it with a `Net` request (`set_look`). Not a reply.
     HostLook {
         json: String,
@@ -1450,6 +1453,7 @@ mod tests {
         assert_eq!(postcard::to_allocvec(&ServerMsg::TermEvent { session: 1, event: TermEventKind::Bell }).unwrap()[0], 41);
         assert_eq!(postcard::to_allocvec(&ServerMsg::SessionsChanged { seq: 1, list: vec![] }).unwrap()[0], 42);
         // v22 additions come after v21's.
+        assert_eq!(postcard::to_allocvec(&ClientMsg::WatchLook).unwrap()[0], 53);
         assert_eq!(postcard::to_allocvec(&ServerMsg::HostLook { json: String::new() }).unwrap()[0], 43);
     }
 

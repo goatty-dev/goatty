@@ -39,7 +39,7 @@ The host decides (`Host::request_from`), from the key that authenticated the con
 
 ## The look
 
-`HostLook { icon, color, updated_ms }` in `tailnet/look.json` on the host, the newest change wins as a whole. It's set with `Net` `set_look` and pushed as `ServerMsg::HostLook` (protocol v22): after the handshake, and to every connection when it changes.
+`HostLook { icon, color, updated_ms }` in `tailnet/look.json` on the host, the newest change wins as a whole. It's set with `Net` `set_look` and pushed as `ServerMsg::HostLook` (protocol v22): to every connection that asked with `ClientMsg::WatchLook`, and to those again when it changes.
 
 Clients keep the last look of each host (`host-looks.json`, by host key), so lists show icons for hosts that are off. A change made while the host is away is sent with the next connection, if nobody made a newer one.
 

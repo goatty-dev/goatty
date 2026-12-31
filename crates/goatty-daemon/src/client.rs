@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use goatty_client::LocalStream;
 use goatty_proto::{
-    ClientMsg, CompressionMode, FLOW_CONTROL_SINCE, Frame, HISTORY_SINCE, HOST_LOOK_SINCE, InputFlags, PROTOCOL_VERSION,
-    REMOTE_FILES_SINCE, SIZE_CONTROL_SINCE, ServerMsg, SessionId, encode, encode_server, read_msg,
+    ClientMsg, CompressionMode, FLOW_CONTROL_SINCE, Frame, HISTORY_SINCE, InputFlags, PROTOCOL_VERSION, REMOTE_FILES_SINCE,
+    SIZE_CONTROL_SINCE, ServerMsg, SessionId, encode, encode_server, read_msg,
 };
 use goatty_term::Palette;
 use parking_lot::{Condvar, Mutex};
@@ -68,7 +68,7 @@ pub(crate) struct Liveness {
     watching: AtomicBool,
     /// v21: it sent `WatchSessions { enabled: true }`: it hears `SessionsChanged`.
     watching_sessions: AtomicBool,
-    /// v22: it hears `HostLook`.
+    /// v22: it sent `WatchLook`: it hears `HostLook`.
     pub(crate) hears_look: AtomicBool,
     /// v21: random 128-bit connection identity for `EvictConnection`.
     pub(crate) token: [u8; 16],
@@ -578,13 +578,6 @@ pub(crate) fn serve(
                     features.size_ctl = agreed >= SIZE_CONTROL_SINCE;
                     features.flow_control = agreed >= FLOW_CONTROL_SINCE;
                     reply(ServerMsg::Hello { version: agreed, daemon_pid, host });
-                    if agreed >= HOST_LOOK_SINCE {
-                        // Before reading it, so a change in between is heard.
-                        live.hears_look.store(true, Ordering::Release);
-                        if let Some(look) = crate::net::look() {
-                            reply(look);
-                        }
-                    }
                 }
                 ClientMsg::ListSessions { req } => reply(ServerMsg::Sessions { req, list: daemon.list() }),
                 ClientMsg::Create { size, req, .. } | ClientMsg::Run { size, req, .. } | ClientMsg::Attach { size, req, .. }
@@ -1091,6 +1084,13 @@ pub(crate) fn serve(
                 }
                 ClientMsg::EvictConnection { token } => {
                     transferred_control.extend(daemon.evict_connection(conn, token));
+                }
+                ClientMsg::WatchLook => {
+                    // Before reading it, so a change in between is heard.
+                    live.hears_look.store(true, Ordering::Release);
+                    if let Some(look) = crate::net::look() {
+                        reply(look);
+                    }
                 }
                 ClientMsg::WatchSessions { enabled } => {
                     let prev = live.watching_sessions.swap(enabled, Ordering::AcqRel);

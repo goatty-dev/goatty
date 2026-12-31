@@ -418,7 +418,8 @@ impl PlainHost {
             | ClientMsg::SetStreamMode { .. }
             | ClientMsg::StateAck { .. }
             | ClientMsg::EvictConnection { .. }
-            | ClientMsg::WatchSessions { .. } => {}
+            | ClientMsg::WatchSessions { .. }
+            | ClientMsg::WatchLook => {}
             ClientMsg::SetStreamPolicy { .. } => reply(ServerMsg::StreamPolicy { compression: goatty_proto::CompressionMode::None }),
             ClientMsg::InputV2 { session, seq, data, .. } => {
                 if let Some(s) = self.get(session) {

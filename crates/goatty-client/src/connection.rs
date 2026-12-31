@@ -1638,11 +1638,15 @@ impl Connection {
     /// Hear the host's icon and color: what it said so far right away, then
     /// every change (v22; an older goattyd says nothing).
     pub fn watch_look(&self, cb: LookCallback) {
-        let now = {
+        let (now, first) = {
             let mut look = self.shared.look.lock();
             look.1.push(cb.clone());
-            look.0.clone()
+            (look.0.clone(), look.1.len() == 1)
         };
+        // A later link asks by itself, once it's up.
+        if first && self.is_connected() && self.protocol_version() >= goatty_proto::HOST_LOOK_SINCE {
+            self.shared.send(&ClientMsg::WatchLook);
+        }
         if let Some(now) = now {
             cb(&now);
         }
@@ -2436,6 +2440,9 @@ fn reader_main(s: Arc<Shared>, mut reader: Reader) {
                         if s.watching_sessions.load(Ordering::Acquire) {
                             s.send(&ClientMsg::WatchSessions { enabled: true });
                         }
+                    }
+                    if s.version.load(Ordering::Relaxed) >= goatty_proto::HOST_LOOK_SINCE && !s.look.lock().1.is_empty() {
+                        s.send(&ClientMsg::WatchLook);
                     }
                     // Under the panes lock, so a resize meanwhile is either in
                     // the `Attach`/`AttachResume` or sent after it.

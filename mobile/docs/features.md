@@ -666,6 +666,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M7** `Plugin`, `Shell`
 - [x] **M7** `Shared`
 - [x] **M5** `SetStreamMode`, `SetStreamPolicy`, `InputV2`, `AttachResume`, `StateAck`, `EvictConnection`, `WatchSessions`
+- [ ] **M6** `WatchLook`
 - `SendInput`, `Shutdown` Used by the command line tool. Not used by the app
 - `RetiredSaveLayout`, `RetiredClaimLayout`, `RetiredListLayouts`, `RetiredClaimLayoutId`, `RetiredReleaseLayout` Retired. Never sent
 
