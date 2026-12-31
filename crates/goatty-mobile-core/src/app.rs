@@ -144,7 +144,7 @@ impl App {
     }
 
     /// Its connection, over whichever way that is.
-    fn conn_in_use(&self, host: &str) -> Arc<HostConn> {
+    pub(crate) fn conn_in_use(&self, host: &str) -> Arc<HostConn> {
         self.core.conn(&self.core.way_in_use(host).unwrap_or_else(|| host.to_string()))
     }
 
@@ -194,6 +194,7 @@ impl App {
         let ctx = Ctx {
             network: Arc::default(),
             usage: Usage::load(dir.join("usage.json")),
+            looks: crate::looks::Looks::load(dir.join("looks.json")),
             catalog: Mutex::new(Catalog::load(dir.join("workspaces.json"))),
             events,
             host_keys: goatty_ssh::HostKeys::new(dir.join("known_hosts")),
@@ -441,7 +442,8 @@ impl App {
         self.resting.lock().extend(ids);
     }
 
-    /// One of the theme's 16 colors for its tabs; `None`: one from its name.
+    /// One of the theme's 16 colors for its tabs, in every goatty; `None`: one
+    /// from its name.
     pub fn set_host_color(&self, id: String, ansi: Option<u8>) -> Result<(), CoreError> {
         let ctx = &self.core.ctx;
         let labels = ctx.labels_of(&id);
@@ -453,8 +455,8 @@ impl App {
             s.save()?;
         }
         ctx.match_colors();
-        self.core.ctx.changed(Topic::Hosts);
-        self.core.ctx.changed(Topic::Workspaces);
+        let color = ansi.and_then(|n| goatty_config::HostColor::Ansi(n).name()).map(str::to_string);
+        self.choose_look(&id, |l| (l.icon.clone(), color.clone()));
         Ok(())
     }
 
@@ -590,6 +592,12 @@ impl App {
     /// The device with `key` can't connect to it over Tailscale anymore.
     pub fn revoke_device(&self, host: String, key: String) -> Result<HostTailscale, CoreError> {
         self.ask_tailscale(&host, Request::Revoke { key })
+    }
+
+    /// Whether the device with `key` may add others to the host. This phone
+    /// may allow that itself only right after it was paired.
+    pub fn let_share(&self, host: String, key: String, share: bool) -> Result<HostTailscale, CoreError> {
+        self.ask_tailscale(&host, Request::SetAccess { key, share })
     }
 
     /// Make a host that is connected over Tailscale forget this phone.

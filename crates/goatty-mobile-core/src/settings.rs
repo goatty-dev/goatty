@@ -561,7 +561,12 @@ impl Store {
 
     /// A host's color: the one chosen for it, else from its name.
     pub fn host_color(&self, name: &str) -> u32 {
-        match self.client.tabs.host_color(name).unwrap_or_else(|| HostColor::automatic(name)) {
+        self.host_color_or(None, name)
+    }
+
+    /// The same, unless the host keeps a color for every goatty.
+    pub fn host_color_or(&self, shared: Option<HostColor>, name: &str) -> u32 {
+        match shared.or_else(|| self.client.tabs.host_color(name)).unwrap_or_else(|| HostColor::automatic(name)) {
             HostColor::Ansi(n) => 0xff00_0000 | self.colors().ansi[usize::from(n) % 16].0,
             HostColor::Custom(c) => 0xff00_0000 | c.0,
         }

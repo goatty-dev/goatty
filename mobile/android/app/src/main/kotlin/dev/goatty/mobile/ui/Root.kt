@@ -80,6 +80,8 @@ import dev.goatty.mobile.ui.hosts.EditHostScreen
 import dev.goatty.mobile.ui.hosts.HomeScreen
 import dev.goatty.mobile.ui.hosts.HostScreen
 import dev.goatty.mobile.ui.hosts.HostsScreen
+import dev.goatty.mobile.ui.hosts.NextStepsScreen
+import dev.goatty.mobile.ui.hosts.PairedScreen
 import dev.goatty.mobile.ui.hosts.Questions
 import dev.goatty.mobile.ui.hosts.computers
 import dev.goatty.mobile.ui.hosts.lastUsed
@@ -107,6 +109,7 @@ import dev.goatty.mobile.ui.ways.PairNearbyScreen
 import dev.goatty.mobile.ui.ways.PairQuestion
 import dev.goatty.mobile.ui.ways.PairScreen
 import dev.goatty.mobile.ui.ways.ScanScreen
+import dev.goatty.mobile.ui.ways.ShareHostsScreen
 
 @Composable
 fun Root(state: AppState) {
@@ -353,6 +356,9 @@ private fun Show(state: AppState, screen: Screen) = when (screen) {
     Screen.Scan -> ScanScreen(state)
     is Screen.Pair -> PairScreen(state, screen.address)
     is Screen.PairNearby -> PairNearbyScreen(state, screen.computer)
+    is Screen.NextSteps -> NextStepsScreen(state, screen.id, screen.fresh)
+    is Screen.Paired -> PairedScreen(state, screen.ids, screen.problems)
+    Screen.ShareHosts -> ShareHostsScreen(state)
     Screen.Import -> ImportScreen(state)
     is Screen.HostTailscale -> HostTailscaleScreen(state, screen.id)
     Screen.KnownHosts -> KnownHostsScreen(state)

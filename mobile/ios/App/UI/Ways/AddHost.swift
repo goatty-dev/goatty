@@ -77,6 +77,8 @@ struct PairCode: Equatable {
     let replaces: String?
     /// It's only reached in its own network, not over Tailscale.
     let near: Bool
+    /// The code pairs with these too.
+    var others: [String] = []
     /// It has its yes already: pairing starts by itself, once.
     var now = false
 }
@@ -87,9 +89,9 @@ extension AppState {
     func useCode(_ text: String, scanned: Bool = false, unknown: (@MainActor (String) -> Void)? = nil) {
         run({ [core] in try core.app.readCode(text: text) }, done: { found in
             switch found {
-            case .pair(let name, let address, let known, let replaces, let near):
+            case .pair(let name, let address, let known, let replaces, let near, let others):
                 self.code = PairCode(
-                    text: text, name: name, address: address, known: known, replaces: replaces, near: near, now: scanned && replaces == nil
+                    text: text, name: name, address: address, known: known, replaces: replaces, near: near, others: others, now: scanned && replaces == nil
                 )
             case .ssh(let host, let known):
                 if let known {
@@ -148,15 +150,19 @@ private struct PairAsk: View {
         busy = true
         failed = nil
         let code = code
-        state.run({ [core = state.core] () throws -> String in
-            let id = try core.app.pairWithCode(text: code.text)
-            core.reread(.hosts)
-            return id
-        }, done: { id in
+        state.run({ [core = state.core] () throws -> Screen in
+            defer { core.reread(.hosts) }
+            if code.others.isEmpty { return .nextSteps(try core.app.pairWithCode(text: code.text), fresh: true) }
+            let all = core.app.pairWithCodes(text: code.text)
+            let problems = all.compactMap { p in p.problem.map { "\(p.name): \($0)" } }
+            let ids = all.compactMap(\.id)
+            if ids.isEmpty { throw CoreError.Failed(why: problems.joined(separator: "\n")) }
+            return .paired(ids, problems: problems)
+        }, done: { next in
             // It goes on after the question was put away.
             if state.code?.id == code.id {
                 state.code = nil
-                state.replace(.host(id))
+                state.replace(next)
             } else {
                 state.say("Paired with \(code.name)")
             }
@@ -194,6 +200,7 @@ struct PairDialog: View {
             onConfirm: onPair, onDismiss: onDismiss
         ) {
             BodyText(found.address, goatty.muted.c)
+            if !found.others.isEmpty { BodyText("The code also pairs with \(found.others.joined(separator: ", ")).") }
             explanation
         }
     }
@@ -298,7 +305,7 @@ struct PairScreen: View {
             core.reread(.hosts)
             return id
         }, done: { id in
-            if !here.gone { state.replace(.host(id)) }
+            if !here.gone { state.replace(.nextSteps(id, fresh: true)) }
         }, failed: { e in
             if pairing === p { fail(e) }
         })

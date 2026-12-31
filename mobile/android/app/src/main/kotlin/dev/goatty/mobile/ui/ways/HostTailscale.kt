@@ -115,6 +115,7 @@ fun HostTailscaleScreen(state: AppState, id: String) {
             nearby = { on -> change { app.setNear(id, on) } },
             pairing = { on -> change { app.setPairingOpen(id, on) } },
             decide = { r, yes -> change { app.decidePairing(id, r.id, yes) } },
+            share = { d, on -> change { app.letShare(id, d.key, on) } },
             revoke = { d ->
                 if (d.thisPhone && host.way == Way.TAILSCALE) {
                     busy = true
@@ -134,7 +135,7 @@ fun HostTailscaleScreen(state: AppState, id: String) {
                 state.run({ app.pairOverSsh(id).also { state.core.reread(Topic.HOSTS) } }, done = {
                     busy = false
                     state.say("${hosts.nameOf(host)} works without SSH now")
-                    state.replace(Screen.Host(it))
+                    state.replace(Screen.NextSteps(it, true))
                 }, failed = {
                     busy = false
                     state.say(it.words())
@@ -148,12 +149,17 @@ fun HostTailscaleScreen(state: AppState, id: String) {
     )
 }
 
+/** Asks whether [device] may add others. */
+private class Sharing(val device: PairedDevice)
+
 class TailscaleActions(
     val back: () -> Unit = {},
     val available: (Boolean) -> Unit = {},
     val nearby: (Boolean) -> Unit = {},
     val pairing: (Boolean) -> Unit = {},
     val decide: (PairRequest, Boolean) -> Unit = { _, _ -> },
+    /** Whether a device may add others. */
+    val share: (PairedDevice, Boolean) -> Unit = { _, _ -> },
     val revoke: (PairedDevice) -> Unit = {},
     val thisPhone: () -> Unit = {},
     val copy: (String) -> Unit = {},
@@ -218,16 +224,27 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
         }
         if (open) {
             val pairing = now.pairing
-            if (pairing != null) Pairing(pairing, busy, act) else {
-                QuietButton("Pair another device", R.drawable.ic_plus, Modifier.fillMaxWidth(), busy = busy) { act.pairing(true) }
+            val me = now.devices.find { it.thisPhone }
+            when {
+                pairing != null && now.mayShare -> Pairing(pairing, busy, act)
+                now.mayShare -> QuietButton("Pair another device", R.drawable.ic_plus, Modifier.fillMaxWidth(), busy = busy) { act.pairing(true) }
+                me != null && now.mayAllowItself -> QuietButton("Let this phone add other devices", R.drawable.ic_qr_code, Modifier.fillMaxWidth(), busy = busy) { act.share(me, true) }
+                else -> Body("This phone may not add other devices. You can allow it on $host, in its settings under Network.", goatty.muted.c)
             }
         }
         SectionTitle("Paired devices")
         if (now.devices.isEmpty()) Body("None yet.", goatty.muted.c) else Group {
             val dates = DateFormat.getMediumDateFormat(LocalContext.current)
             for (d in now.devices.sortedWith(compareBy({ !it.thisPhone }, { it.paired == 0uL }, { ULong.MAX_VALUE - it.paired }))) {
+                // Whether it may add others: from here only with a login, or for this phone.
+                val change = now.knowsAccess && !busy && (now.mayAllowOthers || (d.thisPhone && now.mayAllowItself))
+                val facts = listOfNotNull(
+                    if (d.paired > 0u) "Since ${dates.format(d.paired.toLong() * 1000)}" else null, if (d.thisPhone) null else "key ${d.key.takeLast(6)}",
+                    d.sharedBy?.let { "added by $it" }, if (now.knowsAccess && d.mayShare) "may add others" else null,
+                )
                 Item(
-                    d.name, listOfNotNull(if (d.paired > 0u) "Since ${dates.format(d.paired.toLong() * 1000)}" else null, if (d.thisPhone) null else "key ${d.key.takeLast(6)}").joinToString(", ").replaceFirstChar(Char::uppercase), leading = { IconTile(if (d.thisPhone) R.drawable.ic_smartphone else R.drawable.ic_monitor) },
+                    d.name, facts.joinToString(", ").replaceFirstChar(Char::uppercase), leading = { IconTile(if (d.thisPhone) R.drawable.ic_smartphone else R.drawable.ic_monitor) },
+                    onClick = if (change) { { asking = Sharing(d) } } else null,
                     trailing = {
                         if (d.thisPhone) Pill("This phone", goatty.accentTone)
                         IconAction(R.drawable.ic_trash, "Unpair ${d.name}", enabled = !busy) { asking = d }
@@ -239,6 +256,12 @@ fun HostTailscalePage(host: String, now: HostTailscale?, error: String? = null, 
     when (val a = asking) {
         is PairedDevice -> Ask("Unpair ${a.name}?", "Unpair", { asking = null; act.revoke(a) }, { asking = null }, danger = true) {
             Body(if (a.thisPhone) "This phone can't open $host without SSH again until you pair it anew." else "It can't connect again. If it's connected right now, an up to date goattyd on $host ends that too.")
+        }
+        is Sharing -> {
+            val on = !a.device.mayShare
+            Ask(if (on) "Let ${a.device.name} add devices?" else "Stop ${a.device.name} from adding devices?", if (on) "Allow" else "Stop", { asking = null; act.share(a.device, on) }, { asking = null }) {
+                Body(if (on) "It can then show codes that let others open $host. Do this only for a device you trust." else "Devices it added stay paired. Unpair them here if you don't want them.")
+            }
         }
         // This very connection goes over it.
         "off" -> Ask("Stop using Tailscale for $host?", "Turn off", { asking = null; act.available(false) }, { asking = null }, danger = true) {

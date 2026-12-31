@@ -97,7 +97,7 @@ fun PairNearbyScreen(state: AppState, computer: Nearby) {
             state.run({ state.core.app.pairNearby(now.address, now.port, now.key, code).also { state.core.reread(Topic.HOSTS) } }, done = {
                 // It goes on after the page was left.
                 val here = state.stack.lastOrNull()
-                if (here is Screen.PairNearby && here.computer.key == computer.key) state.replace(Screen.Host(it)) else state.say("Paired with ${now.shown}")
+                if (here is Screen.PairNearby && here.computer.key == computer.key) state.replace(Screen.NextSteps(it, true)) else state.say("Paired with ${now.shown}")
             }, failed = {
                 busy = false
                 failed = it.words()

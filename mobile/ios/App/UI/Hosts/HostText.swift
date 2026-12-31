@@ -158,13 +158,8 @@ extension HostView {
         }
     }
 
-    func icon() -> Icon {
-        switch os {
-        case "macos": .command
-        case "linux": .linux
-        default: .monitor
-        }
-    }
+    /// The one it has in every goatty.
+    func icon() -> Icon { hostIcon(icon) }
 
     @MainActor func color() -> Color {
         switch phase {

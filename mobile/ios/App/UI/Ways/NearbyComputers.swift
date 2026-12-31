@@ -126,7 +126,7 @@ struct PairNearbyScreen: View {
         }, done: { id in
             // It goes on after the page was left.
             if case .pairNearby(let there) = state.top, there.key == key {
-                state.replace(.host(id))
+                state.replace(.nextSteps(id, fresh: true))
             } else {
                 state.say("Paired with \(target.shownName)")
             }

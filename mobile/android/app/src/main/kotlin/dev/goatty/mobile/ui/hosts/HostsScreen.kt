@@ -7,6 +7,7 @@ import dev.goatty.mobile.R
 import dev.goatty.mobile.core.HostView
 import dev.goatty.mobile.core.Phase
 import dev.goatty.mobile.core.Target
+import dev.goatty.mobile.core.Way
 import dev.goatty.mobile.ui.AppState
 import dev.goatty.mobile.ui.Empty
 import dev.goatty.mobile.ui.Group
@@ -33,6 +34,7 @@ fun HostsScreen(state: AppState) {
         onEdit = { state.go(Screen.EditHost(it.host.id)) },
         onAdd = { state.go(Screen.AddHost) },
         onKeys = { state.go(Screen.Keys) },
+        onShare = { state.go(Screen.ShareHosts) },
     )
 }
 
@@ -44,10 +46,12 @@ fun HostsPage(
     onEdit: (HostView) -> Unit = {},
     onAdd: () -> Unit = {},
     onKeys: () -> Unit = {},
+    onShare: () -> Unit = {},
 ) {
     Page(
         "Hosts", big = true,
         actions = {
+            if (hosts.any { it.phase == Phase.Connected && it.host.way != Way.SHELL && it.host.id != DEMO }) IconAction(R.drawable.ic_qr_code, "Add a device to your hosts", onClick = onShare)
             IconAction(R.drawable.ic_key_round, "SSH keys", onClick = onKeys)
             if (hosts.isNotEmpty()) IconAction(R.drawable.ic_plus, "Add a host", goatty.accentText.c, onClick = onAdd)
         },

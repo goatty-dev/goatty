@@ -144,12 +144,21 @@ fun PairQuestion(state: AppState) {
             busy = true
             failed = null
             state.run(
-                { state.core.app.pairWithCode(code.text).also { state.core.reread(Topic.HOSTS) } },
+                {
+                    val next = if (code.found.others.isEmpty()) Screen.NextSteps(state.core.app.pairWithCode(code.text), true) else {
+                        val all = state.core.app.pairWithCodes(code.text)
+                        val problems = all.mapNotNull { p -> p.problem?.let { "${p.name}: $it" } }
+                        val ids = all.mapNotNull { it.id }
+                        if (ids.isEmpty()) throw CoreException.Failed(problems.joinToString("\n"))
+                        Screen.Paired(ids, problems)
+                    }
+                    next.also { state.core.reread(Topic.HOSTS) }
+                },
                 // It goes on after the question was put away.
                 done = {
                     if (state.code === code) {
                         state.code = null
-                        state.replace(Screen.Host(it))
+                        state.replace(it)
                     } else {
                         state.say("Paired with ${code.found.name}")
                     }
@@ -175,6 +184,7 @@ fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? 
         dismiss = if (busy) "Hide" else "Cancel", danger = found.replaces != null,
     ) {
         Body(found.address, goatty.muted.c)
+        if (found.others.isNotEmpty()) Body("The code also pairs with ${found.others.joinToString()}.")
         when {
             off -> {
                 val has = LocalContext.current.hasTailscale()
@@ -234,7 +244,7 @@ fun PairScreen(state: AppState, known: String = "") {
             busy = true
             val p = pairing ?: return@PairPage
             state.run({ p.wait().also { state.core.reread(Topic.HOSTS) } }, done = {
-                if (here[0]) state.replace(Screen.Host(it))
+                if (here[0]) state.replace(Screen.NextSteps(it, true))
             }, failed = { if (pairing === p) fail(it) })
         },
         onOther = {

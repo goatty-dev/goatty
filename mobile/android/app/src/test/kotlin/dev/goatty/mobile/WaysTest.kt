@@ -50,10 +50,13 @@ import dev.goatty.mobile.core.Question
 import dev.goatty.mobile.core.QuestionField
 import dev.goatty.mobile.core.QuestionKind
 import dev.goatty.mobile.core.SessionView
+import dev.goatty.mobile.core.SharableHost
+import dev.goatty.mobile.core.SharedCode
 import dev.goatty.mobile.core.SshKey
 import dev.goatty.mobile.core.TailnetPeer
 import dev.goatty.mobile.core.TailscaleState
 import dev.goatty.mobile.core.Way
+import dev.goatty.mobile.core.hostIcons
 import dev.goatty.mobile.ui.GoattyTheme
 import dev.goatty.mobile.ui.LocalWindow
 import dev.goatty.mobile.ui.Window
@@ -65,7 +68,10 @@ import dev.goatty.mobile.ui.hosts.HostForm
 import dev.goatty.mobile.ui.hosts.HostPage
 import dev.goatty.mobile.ui.hosts.HostsPage
 import dev.goatty.mobile.ui.hosts.More
+import dev.goatty.mobile.ui.hosts.NextStepsPage
+import dev.goatty.mobile.ui.hosts.PairedPage
 import dev.goatty.mobile.ui.hosts.QuestionDialog
+import dev.goatty.mobile.ui.hosts.hostIcon
 import dev.goatty.mobile.ui.hosts.nameAbove
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.wayName
@@ -83,11 +89,12 @@ import dev.goatty.mobile.ui.ways.PairDialog
 import dev.goatty.mobile.ui.ways.PairNearbyPage
 import dev.goatty.mobile.ui.ways.PairPage
 import dev.goatty.mobile.ui.ways.ScanPage
+import dev.goatty.mobile.ui.ways.ShareHostsPage
 import dev.goatty.mobile.ui.ways.Sight
 import dev.goatty.mobile.ui.ways.TailscaleActions
+import dev.goatty.mobile.ui.ways.isWholeCode
 import dev.goatty.mobile.ui.ways.knownName
 import dev.goatty.mobile.ui.ways.namesOfKeys
-import dev.goatty.mobile.ui.ways.isWholeCode
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -433,5 +440,62 @@ class WaysTest {
         assertTrue(holdsPrivateKey("-----BEGIN OPENSSH PRIVATE KEY-----\nb3Bl\n-----END OPENSSH PRIVATE KEY-----"))
         assertTrue(holdsPrivateKey("PuTTY-User-Key-File-3: ssh-ed25519\nPrivate-Lines: 1\nAAAA\nPrivate-MAC: 00"))
         assertFalse(holdsPrivateKey("ssh-ed25519 AAAA laptop"))
+    }
+
+    private val connected = view(box, Phase.Connected).copy(icon = "server", iconChosen = true, updateAvailable = true)
+
+    @Test fun nextSteps() {
+        val said = mutableListOf<Any?>()
+        shoot("next-steps") {
+            NextStepsPage(connected, "box", true, tailscale().copy(knowsAccess = true, mayShare = false, mayAllowItself = true), onIcon = { said += it }, onColor = { said += it }, onShare = { _, on -> said += on })
+        }
+        compose.onNodeWithContentDescription("Storage").performClick()
+        compose.onNodeWithContentDescription("Red").performClick()
+        compose.onNodeWithText("Add other devices from this phone").performScrollTo().performClick()
+        compose.onNodeWithText("Use the icon of its system").performScrollTo().performClick()
+        assertEquals(listOf("hard-drive", 1.toUByte(), true, null), said)
+    }
+
+    @Test fun nextStepsLight() = shoot("next-steps-light", light = true) { NextStepsPage(connected, "box") }
+
+    /** Every icon has a drawing of its own: an unknown name falls back to the monitor. */
+    @Test fun everyHostIconIsDrawn() {
+        val icons = hostIcons().map { it.name }
+        assertEquals(icons.size, icons.map(::hostIcon).toSet().size)
+        assertEquals(listOf("monitor"), icons.filter { hostIcon(it) == R.drawable.ic_monitor })
+    }
+
+    @Test fun pairedWithSeveral() = shoot("paired-several") { PairedPage(listOf(connected to "box", view(inner, Phase.Connecting) to "inner"), listOf("nas: This code has expired.")) }
+
+    private val sharable = listOf(
+        SharableHost("a", "box", "server", 0xff88c0d0u, true, null),
+        SharableHost("c", "inner", "laptop", 0xffb48eadu, false, "Allow it on inner, in its settings under Network."),
+    )
+
+    @Test fun shareHosts() {
+        val chosen = mutableListOf<String>()
+        shoot("share") { ShareHostsPage(sharable, setOf("a"), onChoose = { id, _ -> chosen += id }) }
+        compose.onNodeWithText("inner").performClick()
+        compose.onNodeWithText("box").performClick()
+        assertEquals("what may not be shared can't be chosen", listOf("a"), chosen)
+    }
+
+    @Test fun shareCode() = shoot("share-code") {
+        ShareHostsPage(sharable, setOf("a"), SharedCode(List(3) { "goatty-pair:" + "Ab3".repeat(45) }.joinToString("\n"), listOf("box", "nas", "devbox"), emptyList()))
+    }
+
+    /** A phone that may not add devices doesn't get a button that fails. */
+    @Test fun noSharingWithoutAccess() {
+        shoot("pairing-no-share") { HostTailscalePage("box", tailscale().copy(knowsAccess = true, mayShare = false, mayAllowItself = false)) }
+        compose.onNodeWithText("Pair another device").assertDoesNotExist()
+    }
+
+    @Test fun allowAnotherToShare() {
+        val said = mutableListOf<Pair<String, Boolean>>()
+        shoot("pairing-allow") { HostTailscalePage("box", tailscale().copy(knowsAccess = true, mayAllowOthers = true), act = TailscaleActions(share = { d, on -> said += d.name to on })) }
+        compose.onNodeWithText("Laptop").performClick()
+        assertEquals("it asks first", emptyList<Any>(), said)
+        compose.onNodeWithText("Allow").performClick()
+        assertEquals(listOf("Laptop" to true), said)
     }
 }

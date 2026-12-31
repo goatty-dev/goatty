@@ -105,4 +105,8 @@ final class NamesTests: XCTestCase {
         XCTAssertEqual(views.lastUsed(views[0]), 9)
         XCTAssertEqual(views.ways("2").map(views.wayName), ["SSH", "Over Tailscale"])
     }
+
+    func testEveryHostIconIsDrawn() {
+        for icon in hostIcons() where icon.name != "monitor" { XCTAssertNotEqual(hostIcon(icon.name), .monitor, icon.name) }
+    }
 }

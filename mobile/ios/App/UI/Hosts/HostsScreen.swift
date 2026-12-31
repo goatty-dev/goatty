@@ -10,7 +10,8 @@ struct HostsScreen: View {
             onShell: { state.open(.shell(host: $0.host.id, cwd: nil)) },
             onEdit: { state.go(.editHost($0.host.id)) },
             onAdd: { state.go(.addHost) },
-            onKeys: { state.go(.keys) }
+            onKeys: { state.go(.keys) },
+            onShare: { state.go(.shareHosts) }
         )
     }
 
@@ -32,6 +33,9 @@ struct HostsPage: View {
     var onEdit: (HostView) -> Void = { _ in }
     var onAdd: () -> Void = {}
     var onKeys: () -> Void = {}
+    var onShare: () -> Void = {}
+
+    private var sharable: Bool { hosts.contains { $0.phase == .connected && $0.host.way != .shell && $0.host.id != DEMO } }
 
     var body: some View {
         Page("Hosts", big: true) {
@@ -46,6 +50,7 @@ struct HostsPage: View {
             }
         }
         .actions {
+            if sharable { IconAction(.qrCode, "Add a device to your hosts", action: onShare) }
             IconAction(.keyRound, "SSH keys", action: onKeys)
             if !hosts.isEmpty { IconAction(.plus, "Add a host", tint: goatty.accentText.c, action: onAdd) }
         }

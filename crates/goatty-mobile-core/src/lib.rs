@@ -29,6 +29,7 @@ mod install;
 pub mod keybar;
 pub mod keys;
 pub mod links;
+pub mod looks;
 pub mod network;
 mod notices;
 pub mod output;
@@ -108,6 +109,7 @@ pub(crate) struct Ctx {
     foreground: AtomicBool,
     network: Arc<network::Network>,
     usage: network::Usage,
+    looks: looks::Looks,
     catalog: Mutex<workspace::catalog::Catalog>,
     /// To the thread that looks after the open workspace.
     events: flume::Sender<workspace::Event>,

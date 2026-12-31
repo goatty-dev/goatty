@@ -15,7 +15,8 @@ struct HostActions {
     /// Which connection to try first; nil: the app chooses.
     var first: (String?) -> Void = { _ in }
     var remove: () -> Void = {}
-    var color: (UInt8?) -> Void = { _ in }
+    /// Its icon, its color and who may add devices.
+    var look: () -> Void = {}
     /// Up (-1) or down (1) in the list.
     var move: (Int32) -> Void = { _ in }
     var resetData: () -> Void = {}
@@ -176,12 +177,7 @@ struct HostScreen: View {
                 core.reread(.hosts)
             }
         }
-        act.color = { c in
-            state.run {
-                try core.app.setHostColor(id: id, ansi: c)
-                core.reread(.hosts)
-            }
-        }
+        act.look = { state.go(.nextSteps(id, fresh: false)) }
         act.move = { by in
             state.run {
                 try core.app.moveHost(id: id, by: by)
@@ -257,7 +253,6 @@ struct HostDetailPage<Tools: View>: View {
     @State private var ending: SessionView?
     @State private var trusting = false
     @State private var updating = false
-    @State private var picking = false
     @State private var menu = false
 
     init(view: HostView, keyBusy: Bool, act: HostActions, opening: Bool = false, title: String, data: DataUse? = nil, at: Int = 0, count: Int = 1, through: String? = nil, ways: [Connection] = [], @ViewBuilder tools: @escaping () -> Tools) {
@@ -295,7 +290,7 @@ struct HostDetailPage<Tools: View>: View {
                 if connected { tools() }
                 sessions
                 if ways.count > 1 { connections }
-                HostDetails(view: view, data: data, at: at, count: count, through: through, act: act, onColor: { picking = true }, onOpen: {
+                HostDetails(view: view, data: data, at: at, count: count, through: through, act: act, onOpen: {
                     // It opens downwards, where there may be no room for it.
                     DispatchQueue.main.async { withAnimation { proxy.scrollTo("details") } }
                 })
@@ -333,10 +328,6 @@ struct HostDetailPage<Tools: View>: View {
             }, onDismiss: { updating = false }) {
                 BodyText("This goattyd is too old to hand its sessions over. Everything running in them stops.")
             }
-        }
-        .bottom($picking) { leave in
-            SheetTitle("Color")
-            colors { c in leave { act.color(c) } }
         }
     }
 
@@ -621,34 +612,6 @@ struct HostDetailPage<Tools: View>: View {
             QuietButton("Use it without goattyd", .terminal, wide: true) { act.way(.shell) }
         }
     }
-
-    private func colors(_ pick: @escaping (UInt8?) -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            BodyText("Marks the host and its tabs everywhere in the app.", goatty.muted.c)
-            ForEach([1, 9], id: \.self) { (first: Int) in
-                HStack(spacing: 0) {
-                    ForEach(first..<(first + 6), id: \.self) { (c: Int) in
-                        swatch(c, pick)
-                        if c < first + 5 { Spacer(minLength: 0) }
-                    }
-                }
-            }
-            QuietButton("Pick one for me", .palette, wide: true) { pick(nil) }
-        }
-        .padding(.horizontal, 20)
-    }
-
-    private func swatch(_ c: Int, _ pick: @escaping (UInt8?) -> Void) -> some View {
-        let color: UInt32 = goatty.terminal.indices.contains(c) ? goatty.terminal[c] : 0
-        let mine: UInt32 = view.color
-        let on = color == mine
-        return Button { pick(UInt8(c)) } label: {
-            Circle().fill(color.c).padding(6).frame(width: 48, height: 48)
-                .overlay { if on { Glyph(.check, size: 18, tint: goatty.bg.c) } }
-                .contentShape(.circle)
-        }
-        .buttonStyle(.plain).accessibilityLabel("Color \(c)").accessibilityAddTraits(on ? .isSelected : [])
-    }
 }
 
 /// What else can be done with a session, in words: ending one is too much for an icon alone.
@@ -675,7 +638,6 @@ private struct HostDetails: View {
     let count: Int
     let through: String?
     let act: HostActions
-    let onColor: () -> Void
     let onOpen: () -> Void
     @State private var open = false
 
@@ -729,7 +691,7 @@ private struct HostDetails: View {
                     Item("Pairing and devices", "Who may open it without SSH", icon: .link, onClick: act.tailscale)
                         .trailing { Leads() }
                 }
-                Item("Color", icon: .palette, onClick: onColor)
+                Item("Look and access", icon: .palette, onClick: act.look)
                     .trailing { Dot(view.color.c, size: 16).padding(.trailing, 6) }
                 if count > 1 {
                     Item("Place in the list", "\(at + 1) of \(count)", icon: .list)

@@ -13,6 +13,12 @@ enum Screen: Hashable {
     case pair(String = "")
     /// With a computer in the same network.
     case pairNearby(Nearby)
+    /// How a host looks and what may be done there. `fresh`: it was paired just now.
+    case nextSteps(String, fresh: Bool)
+    /// Several hosts were paired with one code.
+    case paired([String], problems: [String])
+    /// Let another device into several hosts.
+    case shareHosts
     case `import`
     case hostTailscale(String)
     case knownHosts
@@ -639,7 +645,7 @@ extension Screen {
     /// Steps on the way to a new host.
     fileprivate var isStep: Bool {
         switch self {
-        case .addHost, .scan, .pair, .pairNearby, .import: true
+        case .addHost, .scan, .pair, .pairNearby, .import, .nextSteps(_, fresh: true), .paired: true
         default: false
         }
     }
