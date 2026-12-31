@@ -270,6 +270,13 @@ pub const INDEX: &[Entry] = &[
         "shared shell config sync copy mirror plugins aliases prompt remote same everywhere follow member override trust device \
          conflict hosts",
     ),
+    e(
+        Page::Sync,
+        super::sync::BACKGROUND,
+        super::sync::BACKGROUND,
+        "shared shell config automatic background visit idle hosts without tab waiting to sync",
+    )
+    .keys(&["ssh.background_sync"]),
     e(Page::Hosts, "From ~/.ssh/config", "List these hosts too", "ssh config discover").keys(&["ssh.discover"]),
     e(Page::Hosts, "Idle distributions", "Let WSL stop an idle distribution", "wsl windows distribution idle stop release vm memory shutdown")
         .keys(&["wsl.release_when_idle"])

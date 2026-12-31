@@ -883,26 +883,39 @@ pub struct Connection {
 
 impl Connection {
     pub fn open(endpoint: Endpoint, client_name: &str) -> Result<Arc<Self>> {
-        Self::open_inner(endpoint, Vec::new(), client_name, true, None)
+        Self::open_inner(endpoint, Vec::new(), client_name, true, true, None)
     }
 
     /// Connect to `endpoint`'s goattyd over the first of `routes` that gets
     /// there, now and after every lost link. `endpoint` names the host
     /// ([`Self::endpoint`]) and is the only route when `routes` is empty.
     pub fn open_routes(endpoint: Endpoint, routes: Vec<Endpoint>, client_name: &str) -> Result<Arc<Self>> {
-        Self::open_inner(endpoint, routes, client_name, true, None)
+        Self::open_inner(endpoint, routes, client_name, true, true, None)
     }
 
     /// One-shot link that does not automatically reconnect if it drops, and
     /// optionally bounds the initial `Hello` handshake with `handshake_timeout`.
     pub fn open_once(endpoint: Endpoint, client_name: &str, handshake_timeout: Option<Duration>) -> Result<Arc<Self>> {
-        Self::open_inner(endpoint, Vec::new(), client_name, false, handshake_timeout)
+        Self::open_inner(endpoint, Vec::new(), client_name, true, false, handshake_timeout)
+    }
+
+    /// A short visit to `endpoint`'s goattyd over the first of `routes` that
+    /// gets there, without reconnecting. Not `interactive`: nobody asked for
+    /// it, so ssh never prompts, no goattyd is started
+    /// ([`Endpoint::only_running`]) and it gives up after `timeout`.
+    pub fn visit(endpoint: Endpoint, routes: Vec<Endpoint>, client_name: &str, interactive: bool, timeout: Duration) -> Result<Arc<Self>> {
+        if interactive {
+            return Self::open_inner(endpoint, routes, client_name, true, false, None);
+        }
+        let routes = routes.into_iter().map(Endpoint::only_running).collect();
+        Self::open_inner(endpoint.only_running(), routes, client_name, false, false, Some(timeout))
     }
 
     fn open_inner(
         endpoint: Endpoint,
         mut routes: Vec<Endpoint>,
         client_name: &str,
+        interactive: bool,
         auto_reconnect: bool,
         handshake_timeout: Option<Duration>,
     ) -> Result<Arc<Self>> {
@@ -973,7 +986,7 @@ impl Connection {
             let (tx, rx) = flume::bounded(1);
             let shared_bg = shared.clone();
             std::thread::Builder::new().name("goatty-handshake".into()).spawn(move || {
-                let _ = tx.send(shared_bg.connect(true));
+                let _ = tx.send(shared_bg.connect(interactive));
             })?;
             match rx.recv_timeout(limit) {
                 Ok(res) => res?,
@@ -988,7 +1001,7 @@ impl Connection {
                 }
             }
         } else {
-            shared.connect(true)?
+            shared.connect(interactive)?
         };
         log::info!(
             "connected to goattyd {} on {}@{} (pid {pid}, via {}, protocol v{})",
@@ -2522,7 +2535,7 @@ fn is_final(e: &anyhow::Error, interactive: bool) -> bool {
 /// Did ssh fail where only the user can help (no key/agent worked, or the
 /// host key is unknown or changed)? Or a tailnet host that refused this
 /// device (revoked) or shows another key: retrying won't change that.
-fn needs_user_input(e: &anyhow::Error) -> bool {
+pub fn needs_user_input(e: &anyhow::Error) -> bool {
     use goatty_net::gateway::{GatewayError, Refusal};
     let text = format!("{e:#}");
     let gateway = e.chain().any(|c| {

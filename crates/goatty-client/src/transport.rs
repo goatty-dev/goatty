@@ -157,6 +157,9 @@ pub struct SshTarget {
     pub askpass: Option<PathBuf>,
     /// ssh's `ConnectTimeout`, in seconds ([`CONNECT_TIMEOUT`]).
     pub connect_timeout: u32,
+    /// Connect only to a goattyd that already runs there, never start one
+    /// ([`Endpoint::only_running`]).
+    pub only_running: bool,
     /// The ssh client to run (tests substitute a fake).
     pub program: String,
     /// The host turned out to run Windows (its OpenSSH runs commands with
@@ -221,6 +224,7 @@ impl SshTarget {
             remote_daemon: None,
             askpass: None,
             connect_timeout: CONNECT_TIMEOUT,
+            only_running: false,
             program: ssh_program(),
             windows: Arc::default(),
             via: Via::Ssh,
@@ -552,6 +556,18 @@ impl Endpoint {
         }
     }
 
+    /// This endpoint, without starting goattyd there: connecting fails
+    /// ([`remote::is_not_running`]) when none runs. A paired host's goattyd
+    /// answers itself, so it always runs. (Connecting to a WSL distribution
+    /// starts both, whatever this says.)
+    #[must_use]
+    pub fn only_running(mut self) -> Self {
+        if let Endpoint::Ssh(t) = &mut self {
+            t.only_running = true;
+        }
+        self
+    }
+
     /// This endpoint, giving up sooner when nothing answers.
     pub(crate) fn with_quick_timeout(mut self) -> Self {
         if let Endpoint::Ssh(t) = &mut self {
@@ -619,9 +635,12 @@ impl Endpoint {
             }
             Endpoint::Ssh(t) => {
                 let remote = if t.is_windows() {
+                    if t.only_running {
+                        remote::ensure_running_windows(t, interactive)?;
+                    }
                     remote::windows_proxy_command(t.remote_daemon.as_deref())?
                 } else {
-                    format!("sh -c {}", sh_quote(&remote::proxy_script(t.remote_daemon.as_deref())))
+                    format!("sh -c {}", sh_quote(&remote::proxy_script(t.remote_daemon.as_deref(), t.only_running)))
                 };
                 if let Some(shell) = &t.shell {
                     spawn_shell(shell.as_ref(), &remote, interactive, &t.host)
@@ -659,7 +678,7 @@ impl Endpoint {
                     let _ = crate::wsl::keep(t, Duration::from_secs(20));
                 }
                 // Already run by sh there: no login shell to get past.
-                spawn_stdio(t.command_with(&remote::proxy_script(t.remote_daemon.as_deref()), interactive), &t.host)
+                spawn_stdio(t.command_with(&remote::proxy_script(t.remote_daemon.as_deref(), false), interactive), &t.host)
             }
             Endpoint::Command { program, args, label } => {
                 let mut c = Command::new(program);

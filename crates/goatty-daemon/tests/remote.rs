@@ -231,6 +231,30 @@ fn ssh_host_without_goattyd_gets_it_installed() {
     remote::stop_daemon(&host.target()).unwrap();
 }
 
+/// A visit nobody asked for (the shared shell config's background sync)
+/// reaches a goattyd without sessions, and never starts one.
+#[test]
+fn a_background_visit_only_reaches_a_running_goattyd() {
+    let host = Host::new();
+    let visit = |interactive| Connection::visit(Endpoint::Ssh(host.target()), Vec::new(), "test", interactive, Duration::from_secs(20));
+
+    let err = visit(false).err().expect("no goattyd yet");
+    assert!(matches!(err.downcast_ref(), Some(RemoteProblem::NotInstalled { .. })), "{err:#}");
+
+    remote::install(&host.target(), Path::new(env!("CARGO_BIN_EXE_goattyd"))).unwrap();
+    let err = visit(false).err().expect("goattyd isn't running");
+    assert!(remote::is_not_running(&err), "{err:#}");
+    assert!(UnixStream::connect(host.sock()).is_err(), "the visit started goattyd");
+
+    // The user asked: started like for a tab. It stays, without sessions.
+    drop(visit(true).unwrap());
+    let conn = visit(false).unwrap();
+    assert!(conn.list_sessions().unwrap().is_empty());
+    assert!(conn.shares_config());
+    let status = conn.shared(r#"{"op":"status"}"#.into());
+    assert!(status.is_ok(), "{status:?}");
+}
+
 #[test]
 fn remote_shell_end_to_end() {
     let host = Host::new();

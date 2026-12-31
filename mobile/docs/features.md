@@ -455,6 +455,7 @@ Defaults are goatty's unless the note says otherwise.
 - [x] **Adapted · M7** `ssh.merge_routes` "Show each computer once", kept on the phone
 - [x] **Adapted · M7** `ssh.first_routes` "Try first" on a host's page
 - [ ] **Later · M7** `ssh.prefer_route` Which kind of connection to prefer everywhere
+- [ ] **Later · M7** `ssh.background_sync` Bring shared shell config changes to hosts without a tab. The apps sync the hosts they connect to
 - [x] **Same · M3** `ssh.local_echo` `auto`, `always`, `never`
 - [ ] **Later · M9** `tailnet.discover` Needs built-in Tailscale
 - [x] **Adapted · M6** `tailnet.discover_lan` No switch: the app only looks around in "Add a host", and for a saved host that isn't reached

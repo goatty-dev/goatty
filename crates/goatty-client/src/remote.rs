@@ -145,14 +145,44 @@ pub const MACOS_CANDIDATES: [&str; 3] =
 /// often lacks those in PATH), else a Mac's system-wide one
 /// ([`MACOS_CANDIDATES`]). Plain POSIX sh, since the user's login shell may
 /// be fish.
-pub(crate) fn proxy_script(remote_daemon: Option<&str>) -> String {
+///
+/// `only_running`: end with [`NOT_RUNNING`] when no goattyd runs, instead of
+/// letting the proxy start one. `goattyd list` tells, in every version: it asks
+/// the daemon and never starts it.
+pub(crate) fn proxy_script(remote_daemon: Option<&str>, only_running: bool) -> String {
     let candidates = daemon_candidates(remote_daemon);
+    let check = if only_running {
+        format!("\"$d\" list </dev/null >/dev/null 2>&1 || {{ echo \"{NOT_RUNNING}\" >&2; exit 75; }}; ")
+    } else {
+        String::new()
+    };
     format!(
         "p=\"$(uname -s) $(uname -m)\"; \
-         for d in {candidates}; do if command -v \"$d\" >/dev/null 2>&1; then echo \"{MARKER} $p $d\" >&2; exec \"$d\" proxy; fi; done; \
+         for d in {candidates}; do if command -v \"$d\" >/dev/null 2>&1; then echo \"{MARKER} $p $d\" >&2; {check}exec \"$d\" proxy; fi; done; \
          echo \"{MARKER} $p -\" >&2; \
          echo 'goatty: goattyd not found on remote host (install it or pass --remote-daemon PATH)' >&2; exit 127"
     )
+}
+
+/// What a connect that must not start goattyd says when none runs.
+const NOT_RUNNING: &str = "goatty: goattyd is not running on this host";
+
+/// Connecting failed because no goattyd runs on the host
+/// ([`crate::Endpoint::only_running`]).
+pub fn is_not_running(e: &anyhow::Error) -> bool {
+    format!("{e:#}").contains(NOT_RUNNING)
+}
+
+/// [`proxy_script`]'s check on a Windows host, in an ssh run of its own:
+/// cmd.exe and PowerShell share no way to run one command after another.
+pub(crate) fn ensure_running_windows(target: &SshTarget, interactive: bool) -> Result<()> {
+    let out = target.run(&format!("{} list", windows_program(target.remote_daemon.as_deref())?), None, interactive)?;
+    match out.exit {
+        Some(0) => Ok(()),
+        // ssh's own failure.
+        Some(255) | None => bail!("{}: {}", target.host, last_words(&out.stderr, &out.stdout)),
+        Some(_) => bail!("{NOT_RUNNING}"),
+    }
 }
 
 /// The goattyds [`proxy_script`] tries, in order, as sh words.
@@ -726,10 +756,10 @@ mod tests {
     #[test]
     fn scripts_run_in_posix_sh() {
         // Quoted paths survive, and the scripts parse in plain sh.
-        let s = proxy_script(Some("/opt/it's/goattyd"));
+        let s = proxy_script(Some("/opt/it's/goattyd"), false);
         assert!(s.contains("'/opt/it'\\''s/goattyd'"));
         #[cfg(unix)]
-        for script in [proxy_script(None), proxy_script(Some("/x y")), install_script(10)] {
+        for script in [proxy_script(None, false), proxy_script(Some("/x y"), true), install_script(10)] {
             let out = std::process::Command::new("sh").args(["-n", "-c", &script]).output().unwrap();
             assert!(out.status.success(), "{script}\n{}", String::from_utf8_lossy(&out.stderr));
         }
@@ -762,7 +792,7 @@ mod tests {
             std::os::unix::fs::symlink(find_tool(tool), sysbin.join(tool)).unwrap();
         }
         let mut out = std::process::Command::new(sysbin.join("sh"))
-            .args(["-c", &proxy_script(None)])
+            .args(["-c", &proxy_script(None, false)])
             .env("HOME", &home)
             .env("PATH", &sysbin)
             .stdin(Stdio::null())
@@ -883,7 +913,7 @@ mod tests {
         std::fs::set_permissions(&older, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::os::unix::fs::symlink("goattyd-0.0.1-p1", bin.join("goattyd")).unwrap();
         let mut out = std::process::Command::new(sysbin.join("sh"))
-            .args(["-c", &proxy_script(None)])
+            .args(["-c", &proxy_script(None, false)])
             .env("HOME", &home)
             .env("PATH", &sysbin)
             .stdin(Stdio::null())
