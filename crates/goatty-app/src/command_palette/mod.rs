@@ -151,19 +151,10 @@ fn session_choice(id: &str) -> Option<AttachMode> {
     if id == ALL_DETACHED {
         return Some(AttachMode::AllDetached);
     }
-    if let Some(w) = id.strip_prefix("workspace:") {
-        return u64::from_str_radix(w, 16).ok().map(|w| AttachMode::Join(Some(w)));
-    }
     if let Some(w) = id.strip_prefix("detached:") {
         return u64::from_str_radix(w, 16).ok().map(AttachMode::Undetach);
     }
     id.strip_prefix("session:")?.parse().ok().map(AttachMode::Id)
-}
-
-/// A session's name in lists: its title, else its program.
-fn session_title(s: &SessionInfo) -> String {
-    let process = s.process.as_deref().filter(|p| !p.is_empty());
-    if !s.title.trim().is_empty() { s.title.trim().to_string() } else { process.unwrap_or("shell").to_string() }
 }
 
 /// `1 tab`, `3 tabs`.
@@ -172,59 +163,49 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 /// A workspace on a host (#215), as the sessions picker knows it: what
-/// lists say, and its detached tabs (from its layout).
+/// lists say, and its tabs (from its layout).
 #[derive(Debug, Clone)]
 pub struct HostWorkspace {
     pub info: goatty_proto::WorkspaceInfo,
+    pub tabs: Vec<crate::workspace::saved::SavedTab>,
     pub detached: Vec<crate::workspace::saved::SavedTab>,
 }
 
-/// The host's workspaces with their detached tabs (blocks).
+/// The host's workspaces with their tabs (blocks).
 fn host_workspaces(conn: &Connection) -> anyhow::Result<Vec<HostWorkspace>> {
     let list = conn.list_workspaces()?;
     let mut out = Vec::with_capacity(list.len());
     for info in list {
         // `None`: it ended while the list was read.
         let Some(l) = conn.get_workspace(info.id)? else { continue };
-        let detached = crate::workspace::saved::Layout::parse(&l.json, &l.sessions.iter().copied().collect()).detached;
-        out.push(HostWorkspace { info, detached });
+        let layout = crate::workspace::saved::Layout::parse(&l.json, &l.sessions.iter().copied().collect());
+        out.push(HostWorkspace { info, tabs: layout.tabs, detached: layout.detached });
     }
     Ok(out)
 }
 
-/// The entries for workspace `w`: show it (another window may show it
-/// too), and bring back its detached tabs when it has some.
-fn workspace_commands(w: &HostWorkspace, list: &[SessionInfo]) -> Vec<Command> {
-    let title_of = |id: SessionId| list.iter().find(|s| s.id == id).map(session_title);
-    let mut out = Vec::new();
-    let tabs = count(w.info.tabs as usize, "tab", "tabs");
-    let mut c = Command::handler(&format!("workspace:{:x}", w.info.id), "Workspace", &w.info.name, |_, _| {});
-    c = c.keywords(&["workspace", "show", "switch", "join"]);
-    let shown = match w.info.views {
-        0 => "no window shows it".to_string(),
-        1 => "shown in a window".to_string(),
-        n => format!("shown in {n} windows"),
-    };
-    c.detail = Some(format!("{tabs} · {shown}").into());
-    out.push(c);
-    if !w.detached.is_empty() {
-        let (n, panes, names) = crate::workspace::saved::summary(&w.detached, title_of);
-        let mut title = format!("Reattach {} detached from {}", count(n, "tab", "tabs"), w.info.name);
-        if panes > n {
-            title.push_str(&format!(" ({} in all)", count(panes, "pane", "panes")));
-        }
-        let mut c = Command::handler(&format!("detached:{:x}", w.info.id), "Restore", &title, |_, _| {});
-        let words: Vec<&str> = names.iter().map(String::as_str).chain(["restore", "detached", "tabs", "reattach"]).collect();
-        c = c.keywords(&words);
-        const SHOWN: usize = 4;
-        let mut detail = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
-        if names.len() > SHOWN {
-            detail.push_str(&format!(" +{}", names.len() - SHOWN));
-        }
-        c.detail = Some(detail.into());
-        out.push(c);
+/// The entry that brings back workspace `w`'s detached tabs, when it has
+/// some. Showing a workspace is the switcher's job, not this list's.
+fn detached_command(w: &HostWorkspace, list: &[SessionInfo]) -> Option<Command> {
+    if w.detached.is_empty() {
+        return None;
     }
-    out
+    let title_of = |id: SessionId| list.iter().find(|s| s.id == id).map(crate::workspace::session_label);
+    let (n, panes, names) = crate::workspace::saved::summary(&w.detached, title_of);
+    let mut title = format!("Reattach {} detached from {}", count(n, "tab", "tabs"), w.info.name);
+    if panes > n {
+        title.push_str(&format!(" ({} in all)", count(panes, "pane", "panes")));
+    }
+    let mut c = Command::handler(&format!("detached:{:x}", w.info.id), "Restore", &title, |_, _| {});
+    let words: Vec<&str> = names.iter().map(String::as_str).chain(["restore", "detached", "tabs", "reattach"]).collect();
+    c = c.keywords(&words);
+    const SHOWN: usize = 4;
+    let mut detail = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > SHOWN {
+        detail.push_str(&format!(" +{}", names.len() - SHOWN));
+    }
+    c.detail = Some(detail.into());
+    Some(c)
 }
 
 /// `5 min`, `3 h`, `2 d` since `created` (unix seconds).
@@ -238,18 +219,24 @@ fn age(created: u64, now: u64) -> String {
     }
 }
 
-/// The palette entry for a session: its title (else its program), with
-/// the program, directory, whether a window shows it and its age.
-fn session_command(s: &SessionInfo, now: u64) -> Command {
+/// The palette entry for a session, called what its tab is: `tab_name`
+/// (the tab was renamed), else what its pane shows. With what its pane
+/// shows (in a renamed tab), the program, whether a window shows it and
+/// its age.
+fn session_command(s: &SessionInfo, tab_name: Option<&str>, now: u64) -> Command {
     let process = s.process.as_deref().filter(|p| !p.is_empty());
-    let title = session_title(s);
-    let mut c = Command::handler(&format!("session:{}", s.id), "Session", &title, |_, _| {});
-    let mut words: Vec<&str> = Vec::new();
+    let label = crate::workspace::session_label(s);
+    let title = tab_name.unwrap_or(&label);
+    let mut c = Command::handler(&format!("session:{}", s.id), "Session", title, |_, _| {});
+    let mut words: Vec<&str> = vec![&label];
     words.extend(process);
     words.extend(s.cwd.as_deref());
     c = c.keywords(&words);
     let mut detail: Vec<String> = Vec::new();
-    if let Some(p) = process.filter(|p| !title.contains(p)) {
+    if label != title {
+        detail.push(label.clone());
+    }
+    if let Some(p) = process.filter(|p| !title.contains(p) && !label.contains(p)) {
         detail.push(p.to_string());
     }
     detail.push(if s.attached > 0 { "open".into() } else { "detached".into() });
@@ -258,14 +245,14 @@ fn session_command(s: &SessionInfo, now: u64) -> Command {
     c
 }
 
-/// The sessions picker's entries: the host's workspaces (and their
-/// detached tabs), a new session, every loose detached session at once
-/// (when there are several), then the sessions, newest first.
+/// The sessions picker's entries: the workspaces' detached tabs, a new session,
+/// every loose detached session at once (when there are several), then the
+/// sessions, newest first.
 /// `workspaces`: `None` when they couldn't be listed (then which sessions
 /// are loose is unknown: no bulk entry).
 fn session_commands(mut list: Vec<SessionInfo>, workspaces: Option<&[HostWorkspace]>, host: &HostRef, now: u64) -> Vec<Rc<Command>> {
     list.sort_by(|a, b| b.created_unix.cmp(&a.created_unix).then(b.id.cmp(&a.id)));
-    let mut out: Vec<Command> = workspaces.unwrap_or_default().iter().flat_map(|w| workspace_commands(w, &list)).collect();
+    let mut out: Vec<Command> = workspaces.unwrap_or_default().iter().filter_map(|w| detached_command(w, &list)).collect();
     let mut new = Command::handler(NEW_SESSION, "Session", &format!("New session on {}", host.label()), |_, _| {});
     new.detail = Some("a fresh shell".into());
     out.push(new);
@@ -278,7 +265,11 @@ fn session_commands(mut list: Vec<SessionInfo>, workspaces: Option<&[HostWorkspa
         all.detail = Some("a tab each".into());
         out.push(all.keywords(&["restore", "every", "detached"]));
     }
-    out.extend(list.iter().map(|s| session_command(s, now)));
+    let tabs = || workspaces.unwrap_or_default().iter().flat_map(|w| w.tabs.iter().chain(&w.detached));
+    out.extend(list.iter().map(|s| {
+        let name = tabs().find(|t| t.contains_session(s.id)).and_then(|t| t.name.as_deref());
+        session_command(s, name, now)
+    }));
     out.into_iter().map(Rc::new).collect()
 }
 
@@ -2085,18 +2076,21 @@ mod tests {
         assert_eq!(ids, ["session.new", "session:7", "session:3"], "new first, then newest");
         assert_eq!(c[0].title.as_ref(), "New session on box");
         assert_eq!((c[1].title.as_ref(), c[1].detail.as_deref()), ("build", Some("cargo · open · 2 h")));
-        assert_eq!((c[2].title.as_ref(), c[2].detail.as_deref()), ("zsh", Some("detached · 2 h")));
+        assert_eq!(
+            (c[2].title.as_ref(), c[2].detail.as_deref()),
+            ("srv", Some("zsh · detached · 2 h")),
+            "an idle shell: its folder, like its tab"
+        );
         assert!(matches!(session_choice("session.new"), Some(AttachMode::New)));
         assert!(matches!(session_choice("session:7"), Some(AttachMode::Id(7))));
         assert!(session_choice("ssh.host:box").is_none());
-        assert!(matches!(session_choice("workspace:1f"), Some(AttachMode::Join(Some(0x1f)))));
         assert!(matches!(session_choice("detached:a"), Some(AttachMode::Undetach(10))));
         assert!(matches!(session_choice("session.detached"), Some(AttachMode::AllDetached)));
-        assert!(session_choice("workspace:x").is_none());
+        assert!(session_choice("detached:x").is_none());
 
-        // Workspaces come first (each with its detached tabs), then the new
-        // session, every loose detached session (when there are two), then
-        // each session.
+        // Each workspace's detached tabs come first (not the workspace
+        // itself: the switcher lists those), then the new session,
+        // every loose detached session (when there are two), then each session.
         let mut list = list;
         list.push(info(9, "", Some("htop"), 0, 2_000));
         list.push(info(11, "logs", Some("tail"), 0, 3_000));
@@ -2121,6 +2115,7 @@ mod tests {
                 active: 1,
                 peers: Vec::new(),
             },
+            tabs: vec![crate::workspace::saved::SavedTab { name: Some("release".into()), detached_at: None, ..tab(3, 7) }],
             detached: vec![tab(1, 3), tab(2, 11)],
         }];
         // Unknown workspaces: no entries for them, and no bulk reattach.
@@ -2130,11 +2125,11 @@ mod tests {
         let ids: Vec<_> = c.iter().map(|c| c.id.to_string()).collect();
         assert_eq!(
             ids,
-            ["workspace:5", "detached:5", "session.new", "session:7", "session:11", "session:9", "session:3"],
+            ["detached:5", "session.new", "session:7", "session:11", "session:9", "session:3"],
             "one loose session: no bulk entry"
         );
-        assert_eq!((c[0].title.as_ref(), c[0].detail.as_deref()), ("Main", Some("1 tab · shown in a window")));
-        assert_eq!((c[1].title.as_ref(), c[1].detail.as_deref()), ("Reattach 2 tabs detached from Main", Some("zsh, logs")));
+        assert_eq!((c[0].title.as_ref(), c[0].detail.as_deref()), ("Reattach 2 tabs detached from Main", Some("srv, logs")));
+        assert_eq!((c[2].title.as_ref(), c[2].detail.as_deref()), ("release", Some("build · cargo · open · 10 min")), "a renamed tab");
         // Listed in that order (not alphabetically) while nothing is typed.
         let labels: Vec<SharedString> = c.iter().map(|c| c.label().into()).collect();
         let entries: Vec<Entry<'_>> = c
@@ -2181,6 +2176,7 @@ mod tests {
                 active: 1,
                 peers: Vec::new(),
             },
+            tabs: Vec::new(),
             detached: if detached {
                 vec![crate::workspace::saved::SavedTab {
                     id: 1,

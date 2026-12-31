@@ -89,7 +89,7 @@ mod tab_motion;
 
 pub use handoff::MovedTab;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use goatty_client::Connection;
@@ -5180,19 +5180,36 @@ fn pane_label(view: &TerminalView) -> String {
 
 /// [`pane_label`], and whether it's the directory's name (an idle shell).
 fn pane_title(view: &TerminalView) -> (String, bool) {
-    if let Some(t) = view.app_title().and_then(shown_title) {
+    let agent = view.agent();
+    title_from(view.app_title(), agent.as_ref().map(|a| a.name()), view.process(), || view.cwd())
+}
+
+/// What a session is called in lists: the same as a pane showing it.
+pub(crate) fn session_label(s: &goatty_proto::SessionInfo) -> String {
+    let process = s.process.as_deref().filter(|p| !p.is_empty());
+    // Which agent it is comes from the program alone: lists don't carry
+    // what the session's programs reported.
+    let agent = crate::agent::Identity::of(&Default::default(), process);
+    title_from(Some(&s.title), agent.as_ref().map(|a| a.name()), process, || s.cwd.as_deref().map(PathBuf::from)).0
+}
+
+/// The one rule for naming panes and sessions ([`pane_title`]).
+fn title_from(
+    app_title: Option<&str>,
+    agent: Option<&str>,
+    process: Option<&str>,
+    cwd: impl FnOnce() -> Option<PathBuf>,
+) -> (String, bool) {
+    if let Some(t) = app_title.and_then(shown_title) {
         return (t.to_string(), false);
     }
-    if let Some(agent) = view.agent() {
-        return (agent.name().to_string(), false);
+    if let Some(name) = agent.or(process.filter(|p| !icons::is_shell(p))) {
+        return (name.to_string(), false);
     }
-    if let Some(p) = view.process().filter(|p| !icons::is_shell(p)) {
-        return (p.to_string(), false);
-    }
-    if let Some(cwd) = view.cwd() {
+    if let Some(cwd) = cwd() {
         return (dir_label(&cwd, std::env::var_os("HOME").as_deref().map(Path::new)), true);
     }
-    (view.process().unwrap_or("goatty").to_string(), false)
+    (process.unwrap_or("goatty").to_string(), false)
 }
 
 /// A title a program set, when it's worth showing as the tab's name: not
@@ -5569,6 +5586,16 @@ mod tests {
         assert_eq!(dir_label(Path::new("/home/me/coding/goatty"), Some(home)), "goatty");
         assert_eq!(dir_label(Path::new("/"), Some(home)), "/");
         assert_eq!(dir_label(Path::new("/etc"), None), "etc");
+    }
+
+    #[test]
+    fn panes_and_sessions_are_named_alike() {
+        let name = |title, agent, process| title_from(title, agent, process, || Some("/srv/www".into()));
+        assert_eq!(name(Some("notes"), None, Some("nvim")), ("notes".into(), false));
+        assert_eq!(name(Some(" "), None, Some("nvim")), ("nvim".into(), false));
+        assert_eq!(name(None, Some("Claude Code"), Some("claude")), ("Claude Code".into(), false));
+        assert_eq!(name(Some(r"C:\Windows\cmd.exe"), None, Some("cmd")), ("www".into(), true), "an idle shell: its folder");
+        assert_eq!(title_from(None, None, Some("zsh"), || None), ("zsh".into(), false));
     }
 
     #[test]
