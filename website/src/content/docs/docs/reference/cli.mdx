@@ -159,6 +159,8 @@ goattyd net enable [--lan] [--tailscale] [--port N]
 goattyd net disable [--lan] [--tailscale]
 goattyd net pair [--lan] [--tailscale] [--qr] [--no-wait] [--token-only]
 goattyd net devices | revoke KEY | leave
+goattyd net access DEVICE --share on|off           # let a paired device add more devices to this computer
+goattyd net icon [NAME]                            # this computer's icon in every goatty; without NAME, list them
 ```
 
 ## Helpers inside the managed shell
