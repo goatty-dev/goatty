@@ -412,7 +412,13 @@ impl Workspace {
                     .hover(|s| s.bg(color.opacity(0.18)).border_color(color.opacity(0.7)))
                     .cursor_pointer()
                     .tooltip(tooltip(tip))
-                    .child(Icon::Server.svg().size(px(16.)).text_color(color.opacity(if g.offline { 0.55 } else { 0.9 })))
+                    .child(
+                        crate::host_look::icon(&g.peer.label, Icon::Server).svg().size(px(16.)).text_color(color.opacity(if g.offline {
+                            0.55
+                        } else {
+                            0.9
+                        })),
+                    )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.connect_ghost_peer(&key, window, cx);
                     }))
@@ -617,7 +623,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child((if g.local { Icon::Monitor } else { Icon::Server }).svg().size(px(16.)).text_color(g.color))
+                .child(g.icon.svg().size(px(16.)).text_color(g.color))
                 .child(
                     div()
                         .absolute()

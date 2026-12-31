@@ -703,6 +703,22 @@ fn check_tailnet(conn: Arc<Connection>, host: &str, restarted: &Mutex<Option<Res
     conn
 }
 
+/// Update the older goattyd behind `conn` to this build, keeping its sessions
+/// (the user asked for it). Blocks.
+pub fn update_host(conn: Arc<Connection>) -> Result<()> {
+    let route = conn.route();
+    let name = conn.endpoint().label().to_owned();
+    let done = Mutex::new(None);
+    let conn = match &route {
+        Endpoint::Tailnet(t) => check_tailnet(conn, &t.name, &done),
+        _ => check_remote(conn, &route, &done)?,
+    };
+    if remote::is_older_version(&conn.host().daemon_version, env!("CARGO_PKG_VERSION")) {
+        anyhow::bail!("this goatty can't update {name} from here. Update goatty on {name} itself, the way it was installed");
+    }
+    Ok(())
+}
+
 /// Check the local daemon is the installed build: restart it right away
 /// when that keeps its sessions or it holds none, else ask
 /// ([`LocalProblem::Outdated`]). `restarted` says how that went.

@@ -29,6 +29,7 @@ mod keyboard;
 pub(crate) mod kit;
 mod mouse;
 mod network;
+mod next_steps;
 mod notifications;
 mod plugin_review;
 mod plugins;
@@ -226,6 +227,35 @@ pub fn open_pair_phone(cx: &mut App) {
         let _ = handle.update(cx, |view, _, cx| {
             view.search.update(cx, |i, cx| i.set_text("", cx));
             view.net_show_code(network::Pairs::Phone, cx);
+        });
+    }
+}
+
+/// Open Settings → Network with the dialog for `hosts`, one after the other:
+/// their icon and color, and what they and this computer may do with each
+/// other. `fresh`: they were paired just now; then a dialog that's open
+/// already isn't replaced.
+pub fn open_next_steps(cx: &mut App, hosts: Vec<crate::hosts::HostRef>, fresh: bool) {
+    let handle = cx.try_global::<OpenWindow>().and_then(|w| w.0);
+    if fresh && handle.is_some_and(|h| h.update(cx, |v, _, _| v.dialog_open()).unwrap_or(false)) {
+        return;
+    }
+    open_at(cx, Some(Page::Network));
+    if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
+        let _ = handle.update(cx, |view, window, cx| {
+            view.search.update(cx, |i, cx| i.set_text("", cx));
+            view.open_steps(hosts, fresh, window, cx);
+        });
+    }
+}
+
+/// Open Settings → Network with "Add a device to several computers".
+pub fn open_share_many(cx: &mut App) {
+    open_at(cx, Some(Page::Network));
+    if let Some(handle) = cx.try_global::<OpenWindow>().and_then(|w| w.0) {
+        let _ = handle.update(cx, |view, _, cx| {
+            view.search.update(cx, |i, cx| i.set_text("", cx));
+            view.open_share_many(cx);
         });
     }
 }
@@ -822,6 +852,7 @@ pub struct SettingsWindow {
     prompt: prompt::PromptPage,
     hosts: hosts::HostsPage,
     sync: sync::SyncPage,
+    steps: next_steps::NextSteps,
     net: network::NetPage,
     shortcuts: shortcuts::ShortcutsPage,
     /// Rows that just got focus from a search result, briefly highlighted.
@@ -1054,6 +1085,7 @@ impl SettingsWindow {
             prompt: prompt::PromptPage::new(cx),
             hosts: hosts::HostsPage::new(cx),
             sync: sync::SyncPage::new(cx),
+            steps: next_steps::NextSteps::new(cx),
             net,
             shortcuts: shortcuts::ShortcutsPage::new(cx),
             highlight: None,
@@ -1180,6 +1212,7 @@ impl SettingsWindow {
             self.everywhere.dialog = false;
             self.agent_skill.dialog = false;
             self.sync.trust_review = None;
+            self.steps.reset();
             self.close_path_edit_modal(cx);
         }
         // Also on Appearance itself: its sidebar item and search hits lead to the page.
@@ -1349,6 +1382,8 @@ impl SettingsWindow {
             Some(self.agent_skill.modal_focus.clone())
         } else if self.trust_modal_open() {
             Some(self.sync.modal_focus.clone())
+        } else if self.steps_open() {
+            Some(self.steps.modal_focus.clone())
         } else if self.path_modal_open() {
             Some(self.path.modal_focus.clone())
         } else if self.drawer && f32::from(window.viewport_size().width) < chrome::RAIL_BELOW {
@@ -1391,6 +1426,7 @@ impl SettingsWindow {
             || self.everywhere_modal_open()
             || self.agent_skill_modal_open()
             || self.trust_modal_open()
+            || self.steps_open()
             || self.path_modal_open()
     }
 

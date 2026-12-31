@@ -791,6 +791,8 @@ impl SettingsWindow {
                 self.close_agent_skill_dialog(cx);
             } else if self.trust_modal_open() {
                 self.close_trust_review(cx);
+            } else if self.steps_open() {
+                self.close_steps(cx);
             } else if self.path_modal_open() {
                 self.close_path_edit_modal(cx);
             } else if !self.search.read(cx).text().is_empty() {
@@ -854,6 +856,9 @@ impl SettingsWindow {
             window.focus(&search, cx);
         }
         let opened_snippet = self.take_pending_snippet(window, cx);
+        if let Some(d) = self.net.let_in.take().filter(|_| self.page == Page::Network && !self.dialog_open()) {
+            self.open_device_steps(&d, window, cx);
+        }
         focus::begin(cx, window, &self.scroll, &self.menu_scroll);
         let restore = self
             .themes
@@ -867,6 +872,7 @@ impl SettingsWindow {
             .or_else(|| self.everywhere.restore.take())
             .or_else(|| self.agent_skill.restore.take())
             .or_else(|| self.sync.restore.take())
+            .or_else(|| self.steps.restore.take())
             .or_else(|| self.path.restore.take());
         if !opened_snippet && let Some(back) = restore {
             window.focus(&back, cx);
@@ -945,6 +951,7 @@ impl SettingsWindow {
             .or_else(|| self.everywhere_modal(ui, cx))
             .or_else(|| self.agent_skill_modal(ui, cx))
             .or_else(|| self.trust_modal(ui, cx))
+            .or_else(|| self.steps_modal(ui, cx))
             .or_else(|| self.path_edit_modal(ui, cx));
         kit::set_modal_scroll(None);
         if modal.is_none() {

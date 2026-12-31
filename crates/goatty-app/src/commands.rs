@@ -832,10 +832,21 @@ pub fn net(cmd: NetCmd, top_ssh: Option<String>, top_remote_daemon: Option<Strin
                     }
                 }
             } else if let Some(target) = target.or_else(ask_pair_code) {
-                if let Some(token) = PairToken::find(&target) {
-                    let host = tailnet::pair_with_token(&ts, &paths, &token, &my_name)?;
-                    paired_with(&host);
-                    Ok(())
+                // One text can hold the codes of several hosts.
+                let tokens = PairToken::find_all(&target);
+                if !tokens.is_empty() {
+                    let mut failed = None;
+                    for token in &tokens {
+                        match tailnet::pair_with_token(&ts, &paths, token, &my_name) {
+                            Ok(host) => paired_with(&host),
+                            Err(e) if tokens.len() > 1 => {
+                                eprintln!("{} {}", cs::warn_mark(), sanitize_terminal(&format!("{e:#}")));
+                                failed = Some(e);
+                            }
+                            Err(e) => return Err(e),
+                        }
+                    }
+                    failed.map_or(Ok(()), Err)
                 } else {
                     let (target_host, port_override) = parse_host_port(&target);
                     let cfg = goatty_config::load_client().value.tailnet;

@@ -225,6 +225,8 @@ pub mod pool {
         let mut live = LIVE.lock();
         live.retain(|(k, w)| w.strong_count() > 0 && *k != key);
         live.push((key, Arc::downgrade(conn)));
+        drop(live);
+        crate::host_look::watch(conn);
     }
 }
 
@@ -242,6 +244,18 @@ pub enum HostRef {
 }
 
 impl HostRef {
+    /// The host `endpoint` leads to, by its computer's first name. `None`
+    /// for a custom command.
+    pub fn of(endpoint: &Endpoint) -> Option<Self> {
+        Some(crate::routes::canonical(match endpoint {
+            Endpoint::Local => HostRef::Local,
+            Endpoint::Ssh(t) => HostRef::Ssh(t.host.clone()),
+            Endpoint::Wsl(t) => HostRef::Wsl(t.host.clone()),
+            Endpoint::Tailnet(t) => HostRef::Tailnet { dns: t.dns.clone(), name: t.name.clone() },
+            Endpoint::Command { .. } => return None,
+        }))
+    }
+
     /// How to reach goattyd there (ssh's prompts come up in goatty's dialogs).
     pub fn endpoint(&self) -> Endpoint {
         match self {

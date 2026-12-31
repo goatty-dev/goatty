@@ -905,7 +905,7 @@ impl Workspace {
                 .text_color(if offline { c.ui.muted } else { c.ui.text.opacity(0.85) })
                 .child(SharedString::from(tabs.to_string()))
         });
-        let icon = if offline { Icon::Server } else { Icon::Link2 };
+        let icon = crate::host_look::icon(label, if offline { Icon::Server } else { Icon::Link2 });
         let chip = div()
             .id(("ghost-peer", idx))
             .flex_none()
@@ -1555,7 +1555,7 @@ impl Workspace {
         let (fg, glyph) = if folded {
             (c.ui.text.opacity(0.9), Some((Icon::ChevronRight, g.color)))
         } else if g.local {
-            (c.ui.text.opacity(0.85), Some((Icon::Monitor, c.ui.muted)))
+            (c.ui.text.opacity(0.85), Some((g.icon, c.ui.muted)))
         } else {
             (on_color(g.color), None)
         };

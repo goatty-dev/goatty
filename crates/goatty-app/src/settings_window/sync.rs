@@ -734,7 +734,11 @@ impl SettingsWindow {
 
             let mut r = row(ui, label.clone())
                 .disabled(offline_join || checking)
-                .icon(if state.me.as_deref() == Some(id.as_str()) { Icon::Monitor } else { Icon::Server })
+                .icon(if state.me.as_deref() == Some(id.as_str()) {
+                    crate::host_look::local_icon()
+                } else {
+                    crate::host_look::icon(&label, Icon::Server)
+                })
                 .desc(detail.join(" · "))
                 .control(control);
 

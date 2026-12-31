@@ -134,6 +134,25 @@ icons! {
     Ellipsis => "ellipsis.svg",
     Sun => "sun.svg",
     Moon => "moon.svg",
+    Briefcase => "briefcase.svg",
+    Camera => "camera.svg",
+    Cloud => "cloud.svg",
+    Container => "container.svg",
+    Cpu => "cpu.svg",
+    Database => "database.svg",
+    FlaskConical => "flask-conical.svg",
+    Gamepad2 => "gamepad-2.svg",
+    HardDrive => "hard-drive.svg",
+    House => "house.svg",
+    Laptop => "laptop.svg",
+    Music => "music.svg",
+    PcCase => "pc-case.svg",
+    Printer => "printer.svg",
+    QrCode => "qr-code.svg",
+    Rocket => "rocket.svg",
+    Router => "router.svg",
+    Star => "star.svg",
+    Tv => "tv.svg",
 }
 
 impl Icon {
@@ -209,6 +228,13 @@ mod tests {
         }
         assert_eq!(Icon::by_name("file-text"), Some(Icon::FileText));
         assert_eq!(Icon::by_name("nope"), None);
+    }
+
+    #[test]
+    fn every_host_icon_exists() {
+        for (name, label) in goatty_net::look::ICONS {
+            assert!(Icon::by_name(name).is_some(), "{name} ({label})");
+        }
     }
 
     #[test]
