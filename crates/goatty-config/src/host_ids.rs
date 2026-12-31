@@ -28,6 +28,10 @@ pub struct HostIds {
     /// The user each goattyd runs as, by its host key.
     #[serde(default)]
     pub users: BTreeMap<String, String>,
+    /// SSH addresses (port 22) that are a paired computer's, by its goattyd's
+    /// host key: both show the same SSH host key.
+    #[serde(default)]
+    pub addresses: BTreeMap<String, String>,
 }
 
 impl HostIds {

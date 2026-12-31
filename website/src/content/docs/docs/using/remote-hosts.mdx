@@ -80,6 +80,7 @@ Manage saved hosts under [Settings → Hosts](goatty://settings/hosts):
 
 If you can reach the same machine in more than one way — for example paired on your local network or Tailscale, plus an SSH entry on your LAN and another over Tailscale — goatty groups them into **one computer** in the host list instead of showing duplicates.
 
+- **Recognized by itself:** goatty matches addresses and SSH host keys, so an SSH entry with a server's public IP and the same server paired over Tailscale show up as one. Different accounts on one machine stay separate.
 - **Automatic fallback:** goatty tries your preferred connection first and falls back to the others if a connection fails or drops while you're working.
 - **Set your preference:** choose which kind of connection to try first globally under [Settings → Hosts → Connecting → Try first](goatty://settings/hosts?setting=ssh.prefer_route), or pick a specific connection for one computer on [Settings → Hosts](goatty://settings/hosts).
 - **Switch by hand:** right-click the host's tab group → **Connection**, or run **SSH: Pick a host's connection…** from the command palette. Open tabs move onto the chosen connection without restarting your shells.

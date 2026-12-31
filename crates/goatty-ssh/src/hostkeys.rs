@@ -178,6 +178,22 @@ impl HostKeys {
         })
     }
 
+    /// Whether a key is saved for this host.
+    pub fn knows(&self, host: &str, port: u16) -> bool {
+        let _guard = self.lock.lock();
+        self.saved(host, port).is_ok_and(|k| !k.is_empty())
+    }
+
+    /// Whether the SSH server at the other end of `stream` has a key that's
+    /// saved for this host, so both are one computer. Nobody logs in. Blocks.
+    pub fn is_at(&self, host: &str, port: u16, stream: std::net::TcpStream) -> bool {
+        let saved = {
+            let _guard = self.lock.lock();
+            self.saved(host, port).unwrap_or_default()
+        };
+        !saved.is_empty() && crate::login::shows_one_of(saved, stream)
+    }
+
     /// The key types saved for a host: ask it for one of those, so it doesn't
     /// show a key the user never saw.
     pub(crate) fn algorithms(&self, host: &str, port: u16) -> Vec<Algorithm> {

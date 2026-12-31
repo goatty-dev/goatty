@@ -4,7 +4,9 @@
 //!
 //! **What belongs together.** Every goattyd has a key, the one that pairing
 //! pins. The app learns it when it connects ([`Catalog::learn`]). Before that
-//! the address decides, as far as it says anything. Another user on the same
+//! the address decides, as far as it says anything, and the SSH host key: a
+//! paired computer whose SSH server shows the key that's saved for another
+//! host is that host, whatever its address ([`Ctx::recognize`]). Another user on the same
 //! computer has another goattyd and stays a host of its own, and so does a
 //! host without goattyd ([`Way::Shell`]).
 //!
@@ -30,7 +32,7 @@ use parking_lot::Mutex;
 use crate::conn::{FailureKind, HostView, Phase};
 use crate::hosts::{Host, SSH_PORT, TailnetPeer, Way};
 use crate::platform::Topic;
-use crate::tailnet::is_tailnet_name;
+use crate::tailnet::{dial_ssh, is_tailnet_name};
 use crate::workspace::catalog::Catalog;
 use crate::workspace::desk::{Shared, spawn};
 use crate::{Ctx, demo};
@@ -198,6 +200,36 @@ impl Ctx {
             ways.sort_by_key(|id| (!first.contains(id), kind(id)));
         }
         ways
+    }
+
+    /// `user`'s goattyd on `paired` answers: find the saved SSH hosts that
+    /// lead to the same computer and user, by the SSH host key saved for them.
+    /// For those that weren't connected to yet (imported ones). True if there
+    /// are some. Blocks.
+    pub(crate) fn recognize(&self, paired: &Host, user: &str) -> bool {
+        let Some(peer) = paired.tailnet.as_ref().filter(|p| !p.key.is_empty()) else { return false };
+        let mut hosts = self.hosts.lock().all().to_vec();
+        {
+            let catalog = self.catalog.lock();
+            hosts.retain(|h| h.way == Way::Goattyd && h.id != demo::ID && h.jump.is_none() && h.port == SSH_PORT && h.user == user);
+            hosts.retain(|h| identity(h, &catalog).0.is_none());
+        }
+        hosts.retain(|h| self.host_keys.knows(&h.address, h.port));
+        let mut news = false;
+        for h in hosts {
+            let Some(stream) = dial_ssh(self, peer) else { break };
+            if !self.host_keys.is_at(&h.address, h.port, stream) {
+                continue;
+            }
+            // Meanwhile it may have been changed, or connected to.
+            let now = self.hosts.lock().get(&h.id).cloned();
+            let still = now.is_some_and(|n| (&n.address, n.port, &n.user, n.way) == (&h.address, h.port, &h.user, h.way));
+            let mut catalog = self.catalog.lock();
+            if still && identity(&h, &catalog).0.is_none() {
+                news |= catalog.learn(&h.id, &peer.key, Some(user));
+            }
+        }
+        news
     }
 
     /// Of those that lead to the same goattyd only the first.

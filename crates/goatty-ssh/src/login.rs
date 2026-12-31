@@ -2,12 +2,12 @@
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
 use russh::client::{self, Handle};
-use russh::keys::{Algorithm, PublicKeyOrCertificate};
+use russh::keys::{Algorithm, PublicKey, PublicKeyOrCertificate};
 use russh::{Preferred, kex};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::watch;
@@ -667,6 +667,42 @@ impl Login {
         let by = auth::log_in(&mut handle, hop, &self.0.ask, interactive, &clock, HANDSHAKE_TIMEOUT).await?;
         Ok((handle, by))
     }
+}
+
+/// How long a server may take to show its key to [`shows_one_of`].
+const LOOK_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Looks at the server's key and leaves.
+struct Look {
+    saved: Vec<PublicKey>,
+    found: Arc<AtomicBool>,
+}
+
+impl client::Handler for Look {
+    type Error = russh::Error;
+
+    // The server has signed the key exchange with it by now.
+    async fn check_server_key(&mut self, key: &PublicKeyOrCertificate) -> std::result::Result<bool, russh::Error> {
+        if let PublicKeyOrCertificate::PublicKey { key, .. } = key {
+            self.found.store(self.saved.iter().any(|k| k.key_data() == key.key_data()), Ordering::Release);
+        }
+        Ok(false)
+    }
+}
+
+/// See [`HostKeys::is_at`].
+pub(crate) fn shows_one_of(saved: Vec<PublicKey>, stream: std::net::TcpStream) -> bool {
+    let known: Vec<Algorithm> = saved.iter().map(PublicKey::algorithm).collect();
+    let mut config = client::Config::default();
+    config.preferred = preferred(&known);
+    let found = Arc::new(AtomicBool::new(false));
+    let look = Look { saved, found: found.clone() };
+    runtime().block_on(async {
+        let Ok(stream) = stream.set_nonblocking(true).and_then(|()| tokio::net::TcpStream::from_std(stream)) else { return };
+        // It always ends with an error: the key is never accepted.
+        let _ = tokio::time::timeout(LOOK_TIMEOUT, client::connect_stream(Arc::new(config), stream, look)).await;
+    });
+    found.load(Ordering::Acquire)
 }
 
 /// russh's algorithms, with the host key types we have for this host first.

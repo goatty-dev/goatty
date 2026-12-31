@@ -997,11 +997,11 @@ impl HostConn {
 
     /// Which goattyd this is, by its key: another saved host may lead there
     /// too. Blocks.
-    fn learn_who(&self, conn: &Arc<Connection>) {
+    fn learn_who(self: &Arc<Self>, conn: &Arc<Connection>) {
         let Some(host) = self.ctx.hosts.lock().get(&self.id).cloned().filter(|h| h.id != demo::ID) else { return };
         let key = match host.way {
             Way::Shell => return,
-            Way::Tailscale => host.tailnet.map(|p| p.key),
+            Way::Tailscale => host.tailnet.as_ref().map(|p| p.key.clone()),
             // An older goattyd has none.
             Way::Goattyd => tailnet::key_of(conn),
         };
@@ -1010,12 +1010,26 @@ impl HostConn {
         if !self.connection().is_some_and(|c| Arc::ptr_eq(&c, conn)) {
             return;
         }
-        if self.ctx.catalog.lock().learn(&self.id, &key, Some(&conn.host().user)) {
-            self.ctx.match_colors();
-            self.ctx.changed(Topic::Hosts);
-            self.ctx.changed(Topic::Workspaces);
-            self.ctx.send(Event::Lists { host: self.id.clone() });
+        let user = conn.host().user;
+        let news = self.ctx.catalog.lock().learn(&self.id, &key, Some(&user));
+        if news {
+            self.tell_who();
         }
+        if host.way == Way::Tailscale && !user.is_empty() {
+            self.in_background("goatty-recognize", move |me| {
+                if me.ctx.recognize(&host, &user) {
+                    me.tell_who();
+                }
+            });
+        }
+    }
+
+    /// Other saved hosts turned out to lead to this computer, or not to.
+    fn tell_who(&self) {
+        self.ctx.match_colors();
+        self.ctx.changed(Topic::Hosts);
+        self.ctx.changed(Topic::Workspaces);
+        self.ctx.send(Event::Lists { host: self.id.clone() });
     }
 
     /// The first hop's address is one that only Tailscale leads to, and it's
