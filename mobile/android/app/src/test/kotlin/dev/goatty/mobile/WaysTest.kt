@@ -132,9 +132,9 @@ class WaysTest {
         host, phase, "box", "linux", "0.4.6", false, 38u, LoginWay.KEY, emptyList(), 1uL, tailscaleOff = off, hasTailscale = host.way != Way.SHELL, reachedAt = at,
     )
 
-    private val laptop = Nearby("Laptop", "macos", "192.168.1.20", 7422u, "k1", true, null)
-    private val desk = Nearby("desk", "linux", "192.168.1.21", 7422u, "k2", false, null)
-    private val saved = Nearby("box", "linux", "192.168.1.22", 7422u, "k3", false, "a")
+    private val laptop = Nearby("Laptop", "command", "192.168.1.20", 7422u, "k1", true, null)
+    private val desk = Nearby("desk", "server", "192.168.1.21", 7422u, "k2", false, null)
+    private val saved = Nearby("box", "house", "192.168.1.22", 7422u, "k3", false, "a")
 
     @Test fun add() {
         val picked = mutableListOf<Nearby>()

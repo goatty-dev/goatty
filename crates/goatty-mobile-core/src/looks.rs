@@ -287,15 +287,15 @@ mod tests {
         let peer = TailnetPeer { key: "k".into(), ..TailnetPeer::default() };
         let paired = Host { id: "2".into(), tailnet: Some(peer), ..Host::new("", 22, "") };
         assert_eq!(looks.icon(&ssh, Some("macos")), ("command".into(), false));
-        assert_eq!(looks.icon(&ssh, None), ("monitor".into(), false));
-        let look = HostLook { icon: Some("server".into()), color: Some("red".into()), updated_ms: 5 };
+        assert_eq!(looks.icon(&ssh, None), ("server".into(), false));
+        let look = HostLook { icon: Some("rocket".into()), color: Some("red".into()), updated_ms: 5 };
         looks.all.lock().heard("1", &LookMsg { key: "k".into(), look });
         for host in [&ssh, &paired] {
-            assert_eq!(looks.icon(host, Some("linux")), ("server".into(), true));
+            assert_eq!(looks.icon(host, Some("linux")), ("rocket".into(), true));
             assert_eq!(looks.color(host), Some(HostColor::Ansi(1)));
         }
         looks.save();
-        assert_eq!(Looks::load(dir.path().join("looks.json")).icon(&ssh, None).0, "server");
+        assert_eq!(Looks::load(dir.path().join("looks.json")).icon(&ssh, None).0, "rocket");
     }
 
     #[test]

@@ -912,7 +912,8 @@ pub struct Advert {
 pub struct Nearby {
     /// What it calls itself. Anyone can claim a name.
     pub name: String,
-    pub os: Option<String>,
+    /// The saved host's icon, else one for its system.
+    pub icon: String,
     pub address: String,
     pub port: u16,
     pub key: String,
@@ -940,7 +941,7 @@ pub(crate) fn look_nearby(ctx: &Ctx, mut adverts: Vec<Advert>) -> (Vec<Nearby>, 
         let p = embedded::probe(&*Dialer::new(ctx), &target).map_err(|e| log::info!("nearby: {e:#}")).ok()?;
         (p.greeting.key == a.key).then(|| Nearby {
             name: p.greeting.name.chars().filter(|c| !c.is_control()).take(64).collect(),
-            os: p.greeting.os,
+            icon: goatty_net::look::default_icon(p.greeting.os.as_deref().unwrap_or_default()).into(),
             address: a.address.clone(),
             port: a.port,
             key: p.greeting.key,
@@ -959,6 +960,9 @@ pub(crate) fn look_nearby(ctx: &Ctx, mut adverts: Vec<Advert>) -> (Vec<Nearby>, 
         for n in &mut found {
             let Some(host) = hosts.all().iter().find(|h| h.tailnet.as_ref().is_some_and(|p| p.key == n.key)) else { continue };
             let (id, peer) = (host.id.clone(), host.tailnet.clone());
+            if let (icon, true) = ctx.looks.icon(host, None) {
+                n.icon = icon;
+            }
             n.host = Some(id.clone());
             // With more than one address, the one it has stays if it answers.
             let Some(mut peer) = peer.filter(|p| (&p.lan, p.lan_port) != (&n.address, n.port)) else { continue };

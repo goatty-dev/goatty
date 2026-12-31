@@ -294,7 +294,7 @@ private struct WorkspaceRow: View {
             }
             HStack(spacing: 12) {
                 // Two names fit next to each other on a phone, the rest is a number.
-                ForEach(on.prefix(2)) { h in Fact(.server, hosts.nameOf(h.host), tint: h.color.c) }
+                ForEach(on.prefix(2)) { h in Fact(h.icon(), hosts.nameOf(h.host), tint: h.color.c) }
                 if on.count > 2 { Told(text: "+\(on.count - 2)") }
             }
             Text(used).style(.bodySmall, goatty.faint.c).lineLimit(1)

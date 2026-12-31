@@ -79,7 +79,7 @@ struct BackupScreen: View {
             SheetTitle("Copy from")
             RowGroup {
                 ForEach(connected) { h in
-                    ChoiceItem(state.core.hosts.nameOf(h.host), selected: false, icon: .monitor) { leave { lookAt(h.host.id) } }
+                    ChoiceItem(state.core.hosts.nameOf(h.host), selected: false, icon: h.icon()) { leave { lookAt(h.host.id) } }
                 }
             }
             .padding(.horizontal, 12)

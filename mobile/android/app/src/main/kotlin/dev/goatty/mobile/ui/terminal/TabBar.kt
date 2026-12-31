@@ -92,6 +92,7 @@ import dev.goatty.mobile.ui.color
 import dev.goatty.mobile.ui.front
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.busy
+import dev.goatty.mobile.ui.hosts.icon
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.hosts.of
 import dev.goatty.mobile.ui.hosts.shortPath
@@ -284,7 +285,7 @@ private fun Sign(p: Piece.Sign, hosts: List<HostView>, modifier: Modifier, act: 
         modifier.clip(MaterialTheme.shapes.small).clickable(onClickLabel = if (p.folded) "Show its tabs" else "Fold its tabs") { act.fold(p.host) }.padding(horizontal = 8.dp),
         Arrangement.spacedBy(6.dp), Alignment.CenterVertically,
     ) {
-        Glyph(R.drawable.ic_server, null, 13.dp, host?.color?.c ?: goatty.faint.c)
+        Glyph(host?.icon() ?: R.drawable.ic_server, null, 13.dp, host?.color?.c ?: goatty.faint.c)
         Text(name, Modifier.weight(1f, fill = false), goatty.muted.c, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         if (p.folded) Text("${p.tabs}", color = goatty.faint.c, style = MaterialTheme.typography.labelMedium)
         if (host?.busy == true) Spinner(10.dp)

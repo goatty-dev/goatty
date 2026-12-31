@@ -184,7 +184,7 @@ pub struct HostView {
     pub color: u32,
     /// Its icon in every goatty, one of [`crate::looks::host_icons`]: the
     /// chosen one, else that of its system.
-    #[uniffi(default = "monitor")]
+    #[uniffi(default = "server")]
     pub icon: String,
     /// Somebody chose it.
     #[uniffi(default = false)]

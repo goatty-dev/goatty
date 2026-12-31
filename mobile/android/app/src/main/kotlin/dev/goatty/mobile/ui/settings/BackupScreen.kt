@@ -27,6 +27,7 @@ import dev.goatty.mobile.ui.SectionTitle
 import dev.goatty.mobile.ui.SwitchItem
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.hosts.computers
+import dev.goatty.mobile.ui.hosts.icon
 import dev.goatty.mobile.ui.hosts.nameOf
 import dev.goatty.mobile.ui.setup.rememberOpenText
 import dev.goatty.mobile.ui.setup.rememberSaveText
@@ -66,7 +67,7 @@ fun BackupScreen(state: AppState) {
     if (picking) {
         val there = hosts.computers().filter { it.phase == Phase.Connected }
         if (there.isEmpty()) Ask("No computer is connected", null, {}, { picking = false }, dismiss = "Close") { Body("Connect to the one you use goatty on, then try again.") }
-        else Choice("Copy from", there.map { Option(it.host.id, hosts.nameOf(it.host), null, R.drawable.ic_monitor) }, null, { picking = false }) { id -> state.run({ app.lookAtDesktop(id) }, { desktop = id to it }) }
+        else Choice("Copy from", there.map { Option(it.host.id, hosts.nameOf(it.host), null, it.icon()) }, null, { picking = false }) { id -> state.run({ app.lookAtDesktop(id) }, { desktop = id to it }) }
     }
     desktop?.let { (id, found) ->
         DesktopQuestion(found, { desktop = null }) { theme, shortcuts, commands ->

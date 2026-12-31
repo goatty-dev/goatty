@@ -43,7 +43,7 @@ The host decides (`Host::request_from`), from the key that authenticated the con
 
 Clients keep the last look of each host (`host-looks.json`, by host key), so lists show icons for hosts that are off. A change made while the host is away is sent with the next connection, if nobody made a newer one.
 
-Color: the host's own, else what this goatty had in `tabs.host_colors` before, else the automatic one. Icon: the host's own, else one for its system. A host with an older goattyd keeps the choice on this device only, until it's updated.
+Color: the host's own, else what this goatty had in `tabs.host_colors` before, else the automatic one. Icon: the host's own, else one for its system: the Mac's for macOS, a monitor for Windows, a server for the rest. A host with an older goattyd keeps the choice on this device only, until it's updated.
 
 ## Codes for several hosts
 

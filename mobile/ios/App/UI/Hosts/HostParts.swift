@@ -20,7 +20,7 @@ struct HostFact: View {
     var body: some View {
         let name = hosts.nameOf(host.host)
         // A limit takes all of its width, so only a long name gets one.
-        Fact(.server, name, whole: true, tint: host.color.c, most: name.count > 20 ? 150 : nil)
+        Fact(host.icon(), name, whole: true, tint: host.color.c, most: name.count > 20 ? 150 : nil)
     }
 }
 

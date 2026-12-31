@@ -335,7 +335,7 @@ private struct TabSign: View {
         let name = view.map { hosts.nameOf($0.host) } ?? "Unknown host"
         Button { act.fold(host) } label: {
             HStack(spacing: 6) {
-                Glyph(.server, size: 13, tint: view?.color.c ?? goatty.faint.c)
+                Glyph(view?.icon() ?? .server, size: 13, tint: view?.color.c ?? goatty.faint.c)
                 Text(name).style(.labelMedium, goatty.muted.c).lineLimit(1)
                 if folded { Text("\(tabs)").style(.labelMedium, goatty.faint.c) }
                 if view?.busy == true { Spinner(size: 10) }

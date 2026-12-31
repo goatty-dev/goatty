@@ -27,14 +27,6 @@ private struct LookingAround: ViewModifier {
 }
 
 extension Nearby {
-    fileprivate var sign: Icon {
-        switch os {
-        case "macos": .command
-        case "linux": .linux
-        default: .monitor
-        }
-    }
-
     fileprivate var shownName: String { name.trimmingCharacters(in: .whitespaces).isEmpty ? address : name }
 }
 
@@ -53,7 +45,7 @@ struct Computers: View {
         let state = n.host != nil ? "You have it already" : n.pairing ? "Ready to pair" : n.address
         let tint = n.pairing && n.host == nil ? goatty.accentText.c : goatty.text.c
         return Item(n.shownName, state, onClick: { onPick(n) })
-            .leading { IconTile(n.sign, tint: tint) }
+            .leading { IconTile(hostIcon(n.icon), tint: tint) }
             .trailing { Leads() }
     }
 

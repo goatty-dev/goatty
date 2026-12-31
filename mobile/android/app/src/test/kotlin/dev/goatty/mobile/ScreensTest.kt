@@ -156,7 +156,7 @@ class ScreensTest {
     )
 
     private fun view(host: Host, phase: Phase, sessions: List<SessionView> = emptyList(), update: Boolean = false, login: LoginWay? = LoginWay.KEY) =
-        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, login, sessions, 1uL, color = if (host.id == "a") 0xff88c0d0u else 0xffb48eadu)
+        HostView(host, phase, "devbox", "linux", "0.4.6", update, 38u, login, sessions, 1uL, color = if (host.id == "a") 0xff88c0d0u else 0xffb48eadu).copy(icon = if (host.id == "a") "rocket" else "server")
 
     private fun pane(id: Int, title: String, link: PaneLink = PaneLink.Connected, state: ProgramState? = null, watching: Boolean = false) = PaneView(
         id.toULong(), "a", id.toULong(), title, "zsh", "/home/me/code", link, watching, 120u, 40u, "main",

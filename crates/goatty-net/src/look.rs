@@ -53,8 +53,8 @@ pub fn is_icon(name: &str) -> bool {
 pub fn default_icon(os: &str) -> &'static str {
     match os {
         "macos" => "command",
-        "linux" => "linux",
-        _ => "monitor",
+        "windows" => "monitor",
+        _ => "server",
     }
 }
 
