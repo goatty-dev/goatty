@@ -15,12 +15,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use goatty_client::tailnet::embedded::{self, Pairing};
+use goatty_client::tailnet::{
+    self,
+    embedded::{self, Pairing},
+};
 use goatty_client::{Connection, Control, Endpoint, PaneEvent, PaneSink, TailnetDialer, TailnetTarget, remote};
 use goatty_net::api::{NetStatus, Reply, Request};
 use goatty_net::gateway::{GatewayError, Refusal};
 use goatty_net::identity::Identity;
 use goatty_net::link::DialTarget;
+use goatty_net::look::{HostLook, LookMsg};
 use goatty_net::pairing::{PairToken, spaced};
 use goatty_proto::WinSize;
 use goatty_term::TermSize;
@@ -253,6 +257,104 @@ fn a_phone_pairs_with_six_digits() {
     drop(conn);
     let e = Connection::open(endpoint, "phone").err().unwrap();
     assert_eq!(GatewayError::refusal(&e), Some(Refusal::NotPaired), "{e:#}");
+}
+
+/// The phone gets the right to share right after pairing, hands the host's
+/// code to a tablet, and everyone sees the icon one of them chose.
+#[test]
+fn a_phone_shares_the_host_and_its_icon_reaches_everyone() {
+    let d = start_daemon();
+    let mut c = Control::connect(&d.sock, "test").unwrap();
+    net(&mut c, &Request::Enable { port: None });
+    let dialer = phone(&d);
+    let pair = |code: &str, name: &str| {
+        let me = Arc::new(Identity::generate().unwrap());
+        let known = embedded::pair_with_token(&me, dialer.as_ref(), code, name).unwrap();
+        let conn = Connection::open(Endpoint::Tailnet(TailnetTarget::embedded(me.clone(), known, dialer.clone())), name).unwrap();
+        (me.public(), conn)
+    };
+    let code = net(&mut c, &Request::OpenPairing { secs: None }).pairing.unwrap().token.unwrap();
+    let (key, phone) = pair(&code, "phone");
+
+    let e = tailnet::code_for_another(&phone).unwrap_err().to_string();
+    assert!(e.contains("may not add others"), "{e}");
+    assert!(phone.net_status(&Request::SetAccess { key, share: true }).unwrap().may_share());
+    let code = tailnet::code_for_another(&phone).unwrap();
+    let (tablet_key, tablet) = pair(&code, "tablet");
+    let s = net(&mut c, &Request::Status);
+    assert_eq!(s.devices.iter().find(|d| d.key == tablet_key).unwrap().shared_by.as_deref(), Some("phone"));
+    // The right stays with the phone.
+    assert!(tablet.net_status(&Request::SetAccess { key: tablet_key, share: true }).is_err());
+
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let h = heard.clone();
+    phone.watch_look(Arc::new(move |m: &LookMsg| h.lock().push(m.look.icon().map(String::from))));
+    wait_for("the look after the handshake", || heard.lock().as_slice() == [None]);
+    let look = HostLook::default().changed(Some("rocket".into()), Some("blue".into()));
+    assert_eq!(tablet.set_look(look.clone()).unwrap().look, look);
+    wait_for("the new icon", || heard.lock().last() == Some(&Some("rocket".into())));
+    // An older choice changes nothing, and a new connection hears it at once.
+    let older = HostLook { icon: Some("tv".into()), color: None, updated_ms: 1 };
+    assert_eq!(phone.set_look(older).unwrap().look, look);
+    let out = run(&d, &["net", "icon", "house"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    wait_for("the icon from the command line", || heard.lock().last() == Some(&Some("house".into())));
+    assert_eq!(heard.lock().len(), 3);
+    let code = tailnet::code_for_another(&phone).unwrap();
+    let (_, late) = pair(&code, "late");
+    let seen = Arc::new(Mutex::new(None));
+    let s2 = seen.clone();
+    late.watch_look(Arc::new(move |m: &LookMsg| *s2.lock() = Some(m.look.clone())));
+    wait_for("the look on a new connection", || seen.lock().is_some());
+    let seen = seen.lock().clone().unwrap();
+    assert_eq!((seen.icon(), seen.color.as_deref()), (Some("house"), Some("blue")));
+
+    let out = run(&d, &["net", "access", "phone", "--share", "off"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(tailnet::code_for_another(&phone).is_err());
+}
+
+/// Two computers: the one that paired lets the other open it too.
+#[test]
+fn a_computer_pairs_in_both_directions() {
+    let (desk, laptop) = (start_daemon(), start_daemon());
+    let status = STATUS.replace("desk", "laptop").replace("100.64.0.1", "100.64.0.2");
+    std::fs::write(laptop.root.join("fakebin/status.json"), status).unwrap();
+    let mut on_desk = Control::connect(&desk.sock, "test").unwrap();
+    let mut here = Control::connect(&laptop.sock, "test").unwrap();
+    net(&mut on_desk, &Request::Enable { port: None });
+    let code = net(&mut on_desk, &Request::OpenPairing { secs: None }).pairing.unwrap().token.unwrap();
+    // The laptop's own key, as its goatty uses it.
+    let laptop_key = net(&mut here, &Request::Status).key;
+    let own_key = |d: &Daemon| Arc::new(Identity::load_or_create(&d.root.join(".local/share/goatty/tailnet/device.key")).unwrap());
+    let me = own_key(&laptop);
+    assert_eq!(laptop_key, me.public());
+    let dialer = phone(&desk);
+    let known = embedded::pair_with_token(&me, dialer.as_ref(), &code, "laptop").unwrap();
+    let conn = Connection::open(Endpoint::Tailnet(TailnetTarget::embedded(me.clone(), known.clone(), dialer)), "laptop").unwrap();
+
+    fn ask(c: &mut Control, r: &Request) -> anyhow::Result<NetStatus> {
+        let reply = c.net(serde_json::to_string(r)?)?;
+        serde_json::from_str::<Reply>(&reply)?.into_result()
+    }
+    // It fails halfway: nothing stays changed on the laptop.
+    let fails = |r: &Request| match r {
+        Request::Introduce { .. } => anyhow::bail!("gone"),
+        r => conn.net_status(r),
+    };
+    assert!(tailnet::open_both_ways(&known, |r| ask(&mut here, r), fails).is_err());
+    let s = net(&mut here, &Request::Status);
+    assert!(!s.available && s.devices.is_empty());
+
+    tailnet::open_both_ways(&known, |r| ask(&mut here, r), |r| conn.net_status(r)).unwrap();
+    let s = net(&mut here, &Request::Status);
+    assert!(s.available && s.devices[0].key == known.key && !s.devices[0].share);
+    let hosts = goatty_net::pairing::KnownHosts::load(&desk.root.join(".local/share/goatty/tailnet/hosts.json")).unwrap().hosts;
+    assert_eq!((hosts[0].dns.as_str(), hosts[0].key == me.public()), ("laptop.tail1.ts.net", true));
+
+    // The desk opens the laptop with its own key, and finds the key it knows.
+    let back = Endpoint::Tailnet(TailnetTarget::embedded(own_key(&desk), hosts[0].clone(), phone(&laptop)));
+    assert!(Connection::open(back, "desk").unwrap().is_connected());
 }
 
 /// The digits differed on the phone, or it went away: the host stops asking,

@@ -34,6 +34,7 @@ pub mod host;
 pub mod identity;
 pub mod lan;
 pub mod link;
+pub mod look;
 pub mod pairing;
 pub mod ssh_code;
 pub mod tailscale;
@@ -73,6 +74,10 @@ impl Paths {
     /// Whether this host is available, and on which port.
     pub fn state(&self) -> PathBuf {
         self.dir.join("state.json")
+    }
+    /// This host's icon and color ([`look`]).
+    pub fn look(&self) -> PathBuf {
+        self.dir.join("look.json")
     }
 }
 

@@ -33,6 +33,9 @@ use parking_lot::Mutex;
 use crate::transport::{CloseHandle, Closer, StderrTail, TailnetTarget, Transport};
 
 pub mod embedded;
+mod share;
+
+pub use share::{MAX_SHARED_CODES, code_for_another, open_both_ways};
 
 /// How long connecting plus the gateway handshake may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

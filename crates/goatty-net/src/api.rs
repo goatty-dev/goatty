@@ -5,7 +5,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::gateway::PairingWindow;
-use crate::pairing::Device;
+use crate::look::{HostLook, LookMsg};
+use crate::pairing::{Device, KnownHost};
 use crate::tailscale::{Permission, State};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,45 @@ pub enum Request {
     },
     /// Disable and forget every paired device.
     Leave,
+    /// Let the paired device with this key share this host (hand out its
+    /// pairing codes and confirm requests), or not any more.
+    SetAccess {
+        key: String,
+        share: bool,
+    },
+    /// Add the computer behind this connection to the ones this host can
+    /// open: pairing in the other direction, once that computer authorized
+    /// this host's key.
+    Introduce {
+        host: Box<KnownHost>,
+    },
+    /// Change this host's icon and color, for every goatty. Answered with
+    /// [`Reply::Look`].
+    SetLook {
+        look: HostLook,
+    },
+}
+
+/// Who asks: decided by how the connection came in, never by what it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caller<'a> {
+    /// The daemon's own socket (this host's user, also over SSH).
+    User,
+    /// The paired device with this key.
+    Device(&'a str),
+}
+
+/// What the connection a [`NetStatus`] went to may do.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Access {
+    /// The key of the paired device; `None`: this host's user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// It may open pairing and hand out codes.
+    pub share: bool,
+    /// It may turn `share` on by itself (right after pairing).
+    #[serde(default)]
+    pub setup: bool,
 }
 
 /// Every request is answered with the status after it, or an error.
@@ -56,6 +96,7 @@ pub enum Request {
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum Reply {
     Status(Box<NetStatus>),
+    Look(LookMsg),
     Error { message: String },
 }
 
@@ -63,6 +104,16 @@ impl Reply {
     pub fn into_result(self) -> anyhow::Result<NetStatus> {
         match self {
             Reply::Status(s) => Ok(s.with_current_advice()),
+            Reply::Look(_) => Err(anyhow::anyhow!("unexpected reply")),
+            Reply::Error { message } => Err(anyhow::anyhow!(message)),
+        }
+    }
+
+    /// The answer to [`Request::SetLook`].
+    pub fn into_look(self) -> anyhow::Result<LookMsg> {
+        match self {
+            Reply::Look(l) => Ok(l),
+            Reply::Status(_) => Err(anyhow::anyhow!("unexpected reply")),
             Reply::Error { message } => Err(anyhow::anyhow!(message)),
         }
     }
@@ -97,6 +148,10 @@ pub struct NetStatus {
     /// Why the LAN listener isn't running, if `lan_available` is true.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_error: Option<String>,
+    /// What this connection may do here. `None` from a goattyd before access
+    /// rights, where every paired device may do everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
 }
 
 fn default_port() -> u16 {
@@ -104,6 +159,11 @@ fn default_port() -> u16 {
 }
 
 impl NetStatus {
+    /// This connection may hand out the host's pairing codes.
+    pub fn may_share(&self) -> bool {
+        self.access.as_ref().is_none_or(|a| a.share)
+    }
+
     /// The permission advice of the current goatty, whichever goattyd wrote
     /// it ([`Permission::current`]).
     fn with_current_advice(mut self) -> Self {
