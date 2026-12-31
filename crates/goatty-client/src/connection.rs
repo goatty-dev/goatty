@@ -192,6 +192,10 @@ pub type SessionsCallback = Arc<dyn Fn(u64, Vec<SessionInfo>) + Send + Sync>;
 /// (even when this connection currently has no joined workspace views).
 pub type WorkspacesCallback = Arc<dyn Fn(u64, Vec<WorkspaceInfo>) + Send + Sync>;
 
+/// Callback invoked with the host's icon and color
+/// (`goatty_net::look::LookMsg`): after every handshake and when they change.
+pub type LookCallback = Arc<dyn Fn(&goatty_net::look::LookMsg) + Send + Sync>;
+
 /// A request was sent to `goattyd`, but the link dropped or timed out before a
 /// reply arrived. For state-changing requests, the daemon may still have applied
 /// the change.
@@ -490,6 +494,8 @@ struct Shared {
     sessions_watchers: Mutex<Vec<SessionsCallback>>,
     /// Callbacks notified on `ServerMsg::WorkspacesChanged` (even without a joined view).
     workspaces_watchers: Mutex<Vec<WorkspacesCallback>>,
+    /// v22: the last `ServerMsg::HostLook`, and who hears about the next.
+    look: Mutex<(Option<goatty_net::look::LookMsg>, Vec<LookCallback>)>,
     /// v21: explicit stream policy override `(compression, defer_images)`; when
     /// `None`, non-direct v21 links default to `Snapshots, false`.
     stream_policy: Mutex<Option<(CompressionMode, bool)>>,
@@ -949,6 +955,7 @@ impl Connection {
             watching_sessions: AtomicBool::new(false),
             sessions_watchers: Mutex::default(),
             workspaces_watchers: Mutex::default(),
+            look: Mutex::default(),
             stream_policy: Mutex::new(None),
             hedge_in_flight: AtomicBool::new(false),
             hedge_closer: Mutex::new(None),
@@ -1628,6 +1635,35 @@ impl Connection {
         self.shared.workspaces_watchers.lock().push(cb);
     }
 
+    /// Hear the host's icon and color: what it said so far right away, then
+    /// every change (v22; an older goattyd says nothing).
+    pub fn watch_look(&self, cb: LookCallback) {
+        let (now, first) = {
+            let mut look = self.shared.look.lock();
+            look.1.push(cb.clone());
+            (look.0.clone(), look.1.len() == 1)
+        };
+        // A later link asks by itself, once it's up.
+        if first && self.is_connected() && self.protocol_version() >= goatty_proto::HOST_LOOK_SINCE {
+            self.shared.send(&ClientMsg::WatchLook);
+        }
+        if let Some(now) = now {
+            cb(&now);
+        }
+    }
+
+    /// Give the host a new icon and color, for every goatty. Returns what it
+    /// has now (someone may have chosen later). Blocks: call off the UI
+    /// thread.
+    pub fn set_look(&self, look: goatty_net::look::HostLook) -> Result<goatty_net::look::LookMsg> {
+        let version = self.protocol_version();
+        if version < goatty_proto::HOST_LOOK_SINCE {
+            bail!("goattyd via {} is too old to keep an icon (protocol v{version})", self.endpoint().label());
+        }
+        let reply = self.net(serde_json::to_string(&goatty_net::api::Request::SetLook { look })?)?;
+        serde_json::from_str::<goatty_net::api::Reply>(&reply)?.into_look()
+    }
+
     /// Configure connection-level wire compression and snapshot image deferral
     /// (v21). Stored and re-applied across reconnects. No-op on v20 daemons.
     pub fn set_stream_policy(&self, compression: CompressionMode, defer_images: bool) -> bool {
@@ -1759,6 +1795,12 @@ impl Connection {
             ServerMsg::Net { reply, .. } => Ok(reply),
             other => bail!("unexpected reply {other:?}"),
         }
+    }
+
+    /// [`Self::net`] for the operations that answer with a status.
+    pub fn net_status(&self, request: &goatty_net::api::Request) -> Result<goatty_net::api::NetStatus> {
+        let reply = self.net(serde_json::to_string(request)?)?;
+        serde_json::from_str::<goatty_net::api::Reply>(&reply)?.into_result()
     }
 
     /// An operation on the host's shared shell config
@@ -2399,6 +2441,9 @@ fn reader_main(s: Arc<Shared>, mut reader: Reader) {
                             s.send(&ClientMsg::WatchSessions { enabled: true });
                         }
                     }
+                    if s.version.load(Ordering::Relaxed) >= goatty_proto::HOST_LOOK_SINCE && !s.look.lock().1.is_empty() {
+                        s.send(&ClientMsg::WatchLook);
+                    }
                     // Under the panes lock, so a resize meanwhile is either in
                     // the `Attach`/`AttachResume` or sent after it.
                     let opts = s.effective_opts();
@@ -3010,6 +3055,19 @@ fn dispatch(s: &Shared, msg: ServerMsg) {
                 cb(seq, list.clone());
             }
         }
+        ServerMsg::HostLook { json } => match serde_json::from_str::<goatty_net::look::LookMsg>(&json) {
+            Ok(msg) => {
+                let watchers = {
+                    let mut look = s.look.lock();
+                    look.0 = Some(msg.clone());
+                    look.1.clone()
+                };
+                for cb in watchers {
+                    cb(&msg);
+                }
+            }
+            Err(e) => log::warn!("unreadable host look: {e}"),
+        },
     }
 }
 
@@ -3154,6 +3212,7 @@ mod tests {
             watching_sessions: AtomicBool::new(false),
             sessions_watchers: Mutex::default(),
             workspaces_watchers: Mutex::default(),
+            look: Mutex::default(),
             stream_policy: Mutex::new(None),
             hedge_in_flight: AtomicBool::new(false),
             hedge_closer: Mutex::new(None),
@@ -3276,6 +3335,7 @@ mod tests {
             watching_sessions: AtomicBool::new(false),
             sessions_watchers: Mutex::default(),
             workspaces_watchers: Mutex::default(),
+            look: Mutex::default(),
             stream_policy: Mutex::new(None),
             hedge_in_flight: AtomicBool::new(false),
             hedge_closer: Mutex::new(None),

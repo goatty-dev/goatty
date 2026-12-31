@@ -5102,16 +5102,7 @@ fn with_undo(toast: Toast, detached: Detached) -> Toast {
 /// The goattyd host behind `spawner` (plain SSH: the goattyd it runs on).
 fn host_ref_of(spawner: &Spawner) -> Option<HostRef> {
     match spawner {
-        Spawner::Daemon(conn) => {
-            let host = match conn.endpoint() {
-                goatty_client::Endpoint::Local => HostRef::Local,
-                goatty_client::Endpoint::Ssh(t) => HostRef::Ssh(t.host.clone()),
-                goatty_client::Endpoint::Wsl(t) => HostRef::Wsl(t.host.clone()),
-                goatty_client::Endpoint::Tailnet(t) => HostRef::Tailnet { dns: t.dns.clone(), name: t.name.clone() },
-                goatty_client::Endpoint::Command { .. } => return None,
-            };
-            Some(crate::routes::canonical(host))
-        }
+        Spawner::Daemon(conn) => HostRef::of(conn.endpoint()),
         Spawner::Plain { base, .. } => host_ref_of(base),
         Spawner::Local(_) => None,
     }

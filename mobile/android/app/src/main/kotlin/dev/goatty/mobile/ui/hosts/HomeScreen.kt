@@ -257,7 +257,7 @@ private fun WorkspaceRow(w: WorkspaceCard, hosts: List<HostView>, pinned: Boolea
             val on = w.hosts.mapNotNull { h -> hosts.of(h.hostId) }
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Two names fit next to each other on a phone, the rest is a number.
-                for (h in on.take(2)) Fact(R.drawable.ic_server, hosts.nameOf(h.host), tint = h.color.c)
+                for (h in on.take(2)) Fact(h.icon(), hosts.nameOf(h.host), tint = h.color.c)
                 if (on.size > 2) Told("+${on.size - 2}")
             }
             val tabs = if (w.tabs == 1u) "1 tab" else "${w.tabs} tabs"

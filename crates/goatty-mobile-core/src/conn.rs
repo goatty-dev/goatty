@@ -182,6 +182,13 @@ pub struct HostView {
     /// The host's color on its tabs, as `0xAARRGGBB`.
     #[uniffi(default = 0)]
     pub color: u32,
+    /// Its icon in every goatty, one of [`crate::looks::host_icons`]: the
+    /// chosen one, else that of its system.
+    #[uniffi(default = "server")]
+    pub icon: String,
+    /// Somebody chose it.
+    #[uniffi(default = false)]
+    pub icon_chosen: bool,
     /// The first saved host that leads to the same computer. The app shows
     /// those with the same one as one host, with several connections.
     #[uniffi(default = "")]
@@ -569,7 +576,7 @@ struct State {
 }
 
 pub struct HostConn {
-    ctx: Arc<Ctx>,
+    pub(crate) ctx: Arc<Ctx>,
     pub id: String,
     state: Mutex<State>,
     refreshing: AtomicBool,
@@ -735,7 +742,7 @@ impl HostConn {
         self.in_background("goatty-connect", move |me| me.open(attempt, shell));
     }
 
-    fn in_background(self: &Arc<Self>, name: &str, f: impl FnOnce(Arc<Self>) + Send + 'static) {
+    pub(crate) fn in_background(self: &Arc<Self>, name: &str, f: impl FnOnce(Arc<Self>) + Send + 'static) {
         let me = self.clone();
         if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(move || f(me)) {
             log::error!("starting a thread: {e}");
@@ -949,6 +956,7 @@ impl HostConn {
                 host.in_background("goatty-ws-refresh", |h| h.refresh());
             }));
         }
+        self.watch_look(&conn);
         self.ctx.send(Event::Up { host: self.id.clone() });
         self.refresh();
         let weak = Arc::downgrade(self);
@@ -1311,8 +1319,12 @@ impl HostConn {
             created: i.created_unix,
             pane: panes.get(&(self.id.clone(), i.id)).copied(),
         });
+        let (icon, icon_chosen) = self.ctx.looks.icon(&host, info.as_ref().map(|i| i.os.as_str()));
+        let shared = self.ctx.looks.color(&host);
         HostView {
-            color: self.ctx.settings.read().host_color(host.label()),
+            color: self.ctx.settings.read().host_color_or(shared, host.label()),
+            icon,
+            icon_chosen,
             sessions: sessions.collect(),
             sessions_at: s.sessions_at,
             tailscale_off: !matches!(s.phase, Phase::Connected | Phase::Idle)

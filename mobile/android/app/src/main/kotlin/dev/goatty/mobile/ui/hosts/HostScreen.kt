@@ -1,7 +1,6 @@
 package dev.goatty.mobile.ui.hosts
 
 import android.text.format.DateFormat
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,8 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,9 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -75,13 +70,11 @@ import dev.goatty.mobile.ui.PrimaryButton
 import dev.goatty.mobile.ui.QuietButton
 import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.SectionTitle
-import dev.goatty.mobile.ui.SheetTitle
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
 import dev.goatty.mobile.ui.setup.ToolsNotice
 import dev.goatty.mobile.ui.setup.unfitted
-import dev.goatty.mobile.ui.terminal.Bottom
 import dev.goatty.mobile.ui.tile
 import dev.goatty.mobile.ui.ways.TailscaleOff
 import dev.goatty.mobile.ui.words
@@ -105,7 +98,8 @@ class HostActions(
     /** Which connection to try first; null: the app chooses. */
     val first: (String?) -> Unit = {},
     val remove: () -> Unit = {},
-    val color: (UByte?) -> Unit = {},
+    /** Its icon, its color and who may add devices. */
+    val look: () -> Unit = {},
     /** Up (-1) or down (1) in the list. */
     val move: (Int) -> Unit = {},
     val resetData: () -> Unit = {},
@@ -201,12 +195,7 @@ fun HostScreen(state: AppState, opened: String) {
                     state.core.reread(Topic.HOSTS)
                 })
             },
-            color = { c ->
-                state.run({
-                    app.setHostColor(id, c)
-                    state.core.reread(Topic.HOSTS)
-                })
-            },
+            look = { state.go(Screen.NextSteps(id, false)) },
             move = { by ->
                 state.run({
                     app.moveHost(id, by)
@@ -327,33 +316,11 @@ fun HostPage(
             Empty(R.drawable.ic_square_terminal, "No sessions", if (view.host.way == Way.SHELL) "A shell you start ends with the connection." else "A shell you start keeps running when you leave.")
         }
         if (ways.size > 1) Connections(ways, act)
-        Details(view, startWithDetails, data, at, count, through, act) { ask = "color" }
+        Details(view, startWithDetails, data, at, count, through, act)
     }
     when (val a = ask) {
         is SessionView -> Ask("End ${a.name()}?", "End", { ask = null; act.end(a) }, { ask = null }, danger = true) {
             Body("Everything running in it stops, on all your devices.")
-        }
-        "color" -> Bottom({ ask = null }) { leave ->
-            fun pick(c: UByte?) = leave {
-                ask = null
-                act.color(c)
-            }
-            SheetTitle("Color")
-            Column(Modifier.padding(horizontal = 20.dp), Arrangement.spacedBy(14.dp)) {
-                Body("Marks the host and its tabs everywhere in the app.", goatty.muted.c)
-                for (row in listOf(1..6, 9..14)) {
-                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                        for (c in row) {
-                            val color = goatty.terminal[c].c
-                            val on = goatty.terminal[c] == view.color
-                            Box(
-                                Modifier.size(48.dp).clip(CircleShape).selectable(on, role = Role.RadioButton) { pick(c.toUByte()) }.padding(6.dp).background(color, CircleShape), Alignment.Center,
-                            ) { if (on) Glyph(R.drawable.ic_check, null, 18.dp, goatty.bg.c) }
-                        }
-                    }
-                }
-                QuietButton("Pick one for me", R.drawable.ic_palette, Modifier.fillMaxWidth()) { pick(null) }
-            }
         }
         "host key" -> Ask("Trust the new key?", "Forget the old key", { ask = null; act.forgetHostKey() }, { ask = null }, danger = true) {
             Body("Only if you know why ${view.changedKey?.name ?: view.host.label} has a new key, for example after a reinstall. You see the new key before connecting.")
@@ -445,7 +412,7 @@ private fun Connections(ways: List<Pair<HostView, String>>, act: HostActions) {
 
 /** What's good to know once in a while. */
 @Composable
-private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int, count: Int, through: String?, act: HostActions, onColor: () -> Unit) {
+private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int, count: Int, through: String?, act: HostActions) {
     var open by rememberSaveable { mutableStateOf(startOpen) }
     // It opens downwards, where there may be no room for it.
     val room = remember { BringIntoViewRequester() }
@@ -497,7 +464,7 @@ private fun Details(view: HostView, startOpen: Boolean, data: DataUse?, at: Int,
                 )
             }
             if (view.hasTailscale && view.host.id != DEMO) Item("Pairing and devices", "Who may open it without SSH", R.drawable.ic_link, onClick = act.tailscale, trailing = { Leads() })
-            Item("Color", icon = R.drawable.ic_palette, onClick = onColor, trailing = { Box(Modifier.padding(end = 6.dp)) { Dot(view.color.c, 16.dp) } })
+            Item("Look and access", icon = R.drawable.ic_palette, onClick = act.look, trailing = { Box(Modifier.padding(end = 6.dp)) { Dot(view.color.c, 16.dp) } })
             if (count > 1) Item("Place in the list", "${at + 1} of $count", R.drawable.ic_list, trailing = {
                 IconAction(R.drawable.ic_chevron_up, "Move up", goatty.text.c, at > 0) { act.move(-1) }
                 IconAction(R.drawable.ic_chevron_down, "Move down", goatty.text.c, at < count - 1) { act.move(1) }

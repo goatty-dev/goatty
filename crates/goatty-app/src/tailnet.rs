@@ -339,8 +339,8 @@ pub fn ask_pair_device(window: &mut Window, cx: &mut App, device: DiscoveredDevi
         let input = answers["code"].trim();
         if input.is_empty() {
             pair_device(cx, device.clone());
-        } else if let Some(tok) = PairToken::find(input) {
-            pair_token(cx, tok);
+        } else if !PairToken::find_all(input).is_empty() {
+            pair_tokens(cx, PairToken::find_all(input));
         } else {
             pair_device_short_code(cx, device.clone(), input.to_string());
         }
@@ -394,8 +394,9 @@ pub fn pair_with_input(cx: &mut App, input: &str) {
         toast::show(cx, Toast::warning("Enter a pairing code, host name, or IP").key("tailnet.pair.input"));
         return;
     }
-    if let Some(token) = PairToken::find(trimmed) {
-        pair_token(cx, token);
+    let tokens = PairToken::find_all(trimmed);
+    if !tokens.is_empty() {
+        pair_tokens(cx, tokens);
     } else {
         let entries_now = current(cx);
         let matched_entry = entries_now.iter().find(|e| {
@@ -457,6 +458,7 @@ pub fn pair_device_short_code(cx: &mut App, device: DiscoveredDevice, code: Stri
             .await;
         cx.update(|cx| match result {
             Ok(h) => {
+                next_steps(cx, &[&h]);
                 let (dns, host_name) = (h.dns.clone(), h.name.clone());
                 let t = Toast::success(format!("Paired with {}", h.name))
                     .body(format!("It's in the host switcher{} now.", crate::ui::context_menu::shortcut_hint("connect_to_host", cx)))
@@ -494,6 +496,67 @@ pub fn pair_device_short_code(cx: &mut App, device: DiscoveredDevice, code: Stri
     .detach();
 }
 
+/// Ask how the hosts just paired with look and what they may do, once the
+/// caller is through (it may be inside an update of the settings window).
+fn next_steps(cx: &mut App, hosts: &[&KnownHost]) {
+    let hosts: Vec<HostRef> = hosts.iter().map(|h| HostRef::Tailnet { dns: h.dns.clone(), name: h.name.clone() }).collect();
+    cx.defer(move |cx| crate::settings_window::open_next_steps(cx, hosts, true));
+}
+
+/// Command Palette: "Network: Icon and access of this host…", for the active tab's.
+pub fn ask_look(cx: &mut App) {
+    let host = match cx.try_global::<HostLinkGlobal>().and_then(|g| g.0.clone()) {
+        Some(HostLink::Daemon(conn)) => HostRef::of(conn.endpoint()).unwrap_or(HostRef::Local),
+        _ => HostRef::Local,
+    };
+    crate::settings_window::open_next_steps(cx, vec![host], false);
+}
+
+/// Pair with every host whose code is in `tokens` (one QR code can hold
+/// several, docs/pairing.md).
+pub fn pair_tokens(cx: &mut App, mut tokens: Vec<String>) {
+    if tokens.len() < 2 {
+        if let Some(token) = tokens.pop() {
+            pair_token(cx, token);
+        }
+        return;
+    }
+    let key = "tailnet.pair.many";
+    let n = tokens.len();
+    let id = toast::show(cx, Toast::loading(format!("Pairing with {n} computers…")).body("Using their one-time codes").key(key).sticky());
+    cx.spawn(async move |cx| {
+        let results = cx
+            .background_executor()
+            .spawn(async move {
+                let Some(paths) = paths() else { return vec![Err("no $HOME: goatty keeps this computer's device key there".to_string())] };
+                let ts = Tailscale::system();
+                let pair = |t: &String| {
+                    let name = PairToken::decode(t).map_or_else(|_| "?".to_owned(), |p| p.display_name().to_owned());
+                    tailnet::pair_with_token(&ts, &paths, t, &tailnet::my_name()).map_err(|e| format!("{name}: {e:#}"))
+                };
+                tokens.iter().map(pair).collect()
+            })
+            .await;
+        cx.update(|cx| {
+            let (paired, failed): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+            let paired: Vec<KnownHost> = paired.into_iter().flatten().collect();
+            let failed: Vec<String> = failed.into_iter().filter_map(Result::err).collect();
+            let names = paired.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ");
+            let t = match (paired.is_empty(), failed.is_empty()) {
+                (false, true) => Toast::success(format!("Paired with {names}")),
+                (false, false) => Toast::warning(format!("Paired with {names}, but not with all")).body(failed.join("\n")),
+                (true, _) => Toast::error("Couldn't pair").body(failed.join("\n")),
+            };
+            toast::update(cx, id, t.key(key));
+            if !paired.is_empty() {
+                next_steps(cx, &paired.iter().collect::<Vec<_>>());
+                refresh_now(cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Pair in one step using a one-time `goatty-pair:…` code printed by a host
 /// (supports v1 Tailscale and v2 LAN / dual tokens).
 pub fn pair_token(cx: &mut App, token_str: String) {
@@ -523,6 +586,7 @@ pub fn pair_token(cx: &mut App, token_str: String) {
             .await;
         cx.update(|cx| match result {
             Ok(h) => {
+                next_steps(cx, &[&h]);
                 let (dns, host_name) = (h.dns.clone(), h.name.clone());
                 let t = Toast::success(format!("Paired with {}", h.name))
                     .body(format!("It's in the host switcher{} now.", crate::ui::context_menu::shortcut_hint("connect_to_host", cx)))
@@ -775,6 +839,7 @@ fn pair_ssh_connection_in(conn: Arc<Connection>, existing_toast: Option<toast::T
         cx.update(|cx| match result {
             Ok(DirectPairOutcome::Paired { host, reachability }) => {
                 let (dns, name) = (host.dns.clone(), host.name.clone());
+                next_steps(cx, &[&host]);
                 let switch_conn = conn.clone();
                 inherit_host_color(cx, &label, &name);
                 let body = match reachability {
@@ -922,6 +987,7 @@ fn finish(
             drop(s);
             match pinned {
                 Some(Ok(h)) => {
+                    next_steps(cx, &[&h]);
                     let (dns, host_name) = (h.dns.clone(), h.name.clone());
                     let t = Toast::success(format!("Paired with {name}"))
                         .body(format!("It's in the host switcher{} now.", crate::ui::context_menu::shortcut_hint("connect_to_host", cx)))

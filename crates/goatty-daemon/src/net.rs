@@ -18,10 +18,12 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use goatty_net::Paths;
-use goatty_net::api::{Reply, Request};
+use goatty_net::api::{Caller, Reply, Request};
 use goatty_net::crypto::SessionCipher;
 use goatty_net::gateway::HostInfo;
 use goatty_net::host::{AcceptedStream, Host};
+use goatty_net::identity::Identity;
+use goatty_net::look::{self, HostLook, LookMsg};
 use goatty_net::tailscale::Tailscale;
 use goatty_proto::{MIN_PROTOCOL_VERSION, PROTOCOL_VERSION, ReqId, ServerMsg};
 use parking_lot::{Condvar, Mutex};
@@ -58,7 +60,7 @@ fn make(daemon: &Arc<Daemon>) -> Result<Arc<Host>> {
                     return;
                 }
             };
-            if let Err(e) = crate::client::handle_with_drain(daemon, stream, drain) {
+            if let Err(e) = crate::client::serve(daemon, stream, drain, Some(device.key)) {
                 log::debug!("net client error: {e:#}");
             }
         }));
@@ -187,12 +189,42 @@ pub(crate) fn check(daemon: &Arc<Daemon>) {
     }
 }
 
-/// Answer a `Net` request (`goatty_net::api::Request` as JSON).
-pub(crate) fn request(daemon: &Arc<Daemon>, req: ReqId, json: &str) -> ServerMsg {
+fn look_message(msg: &LookMsg) -> Option<ServerMsg> {
+    serde_json::to_string(msg).ok().map(|json| ServerMsg::HostLook { json })
+}
+
+/// How this host looks, for a client that just connected. `None` without
+/// `$HOME`.
+pub(crate) fn look() -> Option<ServerMsg> {
+    let paths = paths()?;
+    let key = Identity::load_or_create(&paths.key()).inspect_err(|e| log::warn!("no device key: {e:#}")).ok()?.public();
+    look_message(&LookMsg { key, look: look::own(&paths) })
+}
+
+/// Doesn't need the [`Host`], which talks to Tailscale.
+fn set_look(daemon: &Daemon, look: HostLook) -> Result<LookMsg> {
+    let paths = paths().context("no $HOME: nowhere to keep the icon")?;
+    let key = Identity::load_or_create(&paths.key())?.public();
+    let (look, changed) = look::set_own(&paths, look)?;
+    let msg = LookMsg { key, look };
+    if changed && let Some(m) = look_message(&msg) {
+        daemon.broadcast_look(&m);
+    }
+    Ok(msg)
+}
+
+/// Answer a `Net` request (`goatty_net::api::Request` as JSON) of the paired
+/// device with the key `device` (`None`: this host's user).
+pub(crate) fn request(daemon: &Arc<Daemon>, device: Option<&str>, req: ReqId, json: &str) -> ServerMsg {
+    let caller = device.map_or(Caller::User, Caller::Device);
     let reply = match serde_json::from_str::<Request>(json) {
         Err(e) => Reply::Error { message: format!("bad tailnet request: {e}") },
+        Ok(Request::SetLook { look }) => match set_look(daemon, look) {
+            Ok(msg) => Reply::Look(msg),
+            Err(e) => Reply::Error { message: format!("{e:#}") },
+        },
         Ok(request) => match host(daemon) {
-            Ok(h) => h.request(request),
+            Ok(h) => h.request_from(caller, request),
             Err(e) => Reply::Error { message: format!("{e:#}") },
         },
     };

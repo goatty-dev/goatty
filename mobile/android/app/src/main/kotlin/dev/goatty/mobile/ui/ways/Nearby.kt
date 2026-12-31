@@ -42,6 +42,7 @@ import dev.goatty.mobile.ui.Screen
 import dev.goatty.mobile.ui.Spinner
 import dev.goatty.mobile.ui.c
 import dev.goatty.mobile.ui.goatty
+import dev.goatty.mobile.ui.hosts.hostIcon
 import dev.goatty.mobile.ui.words
 import java.util.Locale
 
@@ -53,19 +54,13 @@ fun lookAround(state: AppState): Around {
     return around
 }
 
-private fun Nearby.icon() = when (os) {
-    "macos" -> R.drawable.ic_command
-    "linux" -> R.drawable.ic_linux
-    else -> R.drawable.ic_monitor
-}
-
 private val Nearby.shown get() = name.ifBlank { address }
 
 @Composable
 fun Computers(around: Around, onPick: (Nearby) -> Unit) = Group {
     for (n in around.found) {
         val state = if (n.host != null) "You have it already" else if (n.pairing) "Ready to pair" else n.address
-        Item(n.shown, state, leading = { IconTile(n.icon(), if (n.pairing && n.host == null) goatty.accentText.c else goatty.text.c) }, onClick = { onPick(n) }, trailing = { Leads() })
+        Item(n.shown, state, leading = { IconTile(hostIcon(n.icon), if (n.pairing && n.host == null) goatty.accentText.c else goatty.text.c) }, onClick = { onPick(n) }, trailing = { Leads() })
     }
     if (around.found.isEmpty()) when {
         !around.network -> Item("No Wi-Fi", "Join the network of a computer with goatty to find it here.", leading = { IconTile(R.drawable.ic_wifi, goatty.muted.c) }, detailLines = 3)
@@ -97,7 +92,7 @@ fun PairNearbyScreen(state: AppState, computer: Nearby) {
             state.run({ state.core.app.pairNearby(now.address, now.port, now.key, code).also { state.core.reread(Topic.HOSTS) } }, done = {
                 // It goes on after the page was left.
                 val here = state.stack.lastOrNull()
-                if (here is Screen.PairNearby && here.computer.key == computer.key) state.replace(Screen.Host(it)) else state.say("Paired with ${now.shown}")
+                if (here is Screen.PairNearby && here.computer.key == computer.key) state.replace(Screen.NextSteps(it, true)) else state.say("Paired with ${now.shown}")
             }, failed = {
                 busy = false
                 failed = it.words()

@@ -23,7 +23,7 @@ fun HostTile(host: HostView, size: Dp = 38.dp, state: Boolean = true) {
 /** The host something is on, marked with its color. */
 @Composable
 fun RowScope.HostFact(host: HostView, hosts: List<HostView>) =
-    Fact(R.drawable.ic_server, hosts.nameOf(host.host), whole = true, tint = host.color.c, most = 150.dp)
+    Fact(host.icon(), hosts.nameOf(host.host), whole = true, tint = host.color.c, most = 150.dp)
 
 /** The host and the folder something runs in. */
 @Composable

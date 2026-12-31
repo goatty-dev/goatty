@@ -20,6 +20,7 @@ mod connect;
 mod custom_commands;
 mod fonts;
 mod forward;
+mod host_look;
 mod hosts;
 mod links;
 mod output_view;

@@ -16,8 +16,9 @@
 //!   going to a tab in a folded group (a click, Alt+number, the palette)
 //!   unfolds it. The next/previous tab keys and the mouse wheel skip
 //!   folded tabs. "Show only this host" folds every other group.
-//! - **Colors**: a host's color is the one chosen for it (`tabs.host_colors`,
-//!   from the Hosts page or the label's menu, #257), else one of the theme's
+//! - **Colors**: a host's color is the one chosen for it (kept by the host
+//!   for every goatty, `crate::host_look`, else in `tabs.host_colors`; from
+//!   the Hosts page or the label's menu, #257), else one of the theme's
 //!   colors picked from its name, so it's the same in every window and every
 //!   run ([`host_color`]). This computer has no color.
 //! - **Switching hosts**: the next/previous host actions go to the tab
@@ -32,6 +33,7 @@ use crate::session::Spawner;
 use crate::settings::AppSettings;
 use crate::terminal::Activity;
 use crate::toast::{self, Toast};
+use crate::ui::icons::Icon;
 
 /// Which host a tab's sessions are on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,7 +69,7 @@ pub(super) fn host_label(spawner: &Spawner) -> String {
 }
 
 /// This computer's group chip: short, like the other hosts' names.
-pub(super) const LOCAL_LABEL: &str = "Local";
+pub(crate) const LOCAL_LABEL: &str = "Local";
 
 /// One host's tabs, as drawn.
 pub(super) struct Group {
@@ -77,6 +79,7 @@ pub(super) struct Group {
     /// More about it: `user@hostname`, "plain SSH", "Connecting…".
     pub detail: Option<SharedString>,
     pub local: bool,
+    pub icon: Icon,
     pub color: Hsla,
     /// Its tabs' indices and ids, in order.
     pub tabs: Vec<usize>,
@@ -109,11 +112,13 @@ pub(crate) fn host_rgb(name: &str, settings: &AppSettings) -> goatty_config::Col
 /// The color chosen for the host named `name`, if any.
 pub(crate) fn chosen_color(name: &str, settings: &AppSettings) -> Option<HostColor> {
     let tabs = &settings.client.tabs;
-    tabs.host_color(name).or_else(|| crate::routes::other_names(name).iter().find_map(|n| tabs.host_color(n)))
+    let shared = crate::host_look::color(name);
+    shared.or_else(|| tabs.host_color(name)).or_else(|| crate::routes::other_names(name).iter().find_map(|n| tabs.host_color(n)))
 }
 
-/// Choose the color of the host named `name`; `None`: automatic again,
-/// also under the computer's other names.
+/// Note the color of the host named `name` in the settings; `None`: automatic
+/// again, also under the computer's other names. Users choose colors through
+/// [`crate::host_look::choose_color`].
 pub(crate) fn choose_color(tabs: &mut goatty_config::TabSettings, name: &str, color: Option<HostColor>) {
     if color.is_none() {
         for other in crate::routes::other_names(name) {
@@ -207,6 +212,7 @@ impl Workspace {
             out.push(Group {
                 folded: self.folded.contains(&key),
                 key,
+                icon: if local { crate::host_look::local_icon() } else { crate::host_look::icon(&label, Icon::Server) },
                 label: label.into(),
                 detail: detail.map(Into::into),
                 local,

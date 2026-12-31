@@ -457,6 +457,18 @@ impl Daemon {
         self.state_sync_wake.1.notify_one();
     }
 
+    /// Tell every client how this host looks now (v22).
+    pub(crate) fn broadcast_look(&self, look: &goatty_proto::ServerMsg) {
+        let Ok(frame) = goatty_proto::encode(look) else { return };
+        for live in self.conns.lock().values() {
+            if live.hears_look.load(Ordering::Acquire)
+                && let Some(tx) = live.writer.upgrade()
+            {
+                let _ = tx.send(crate::client::Outbound::from(frame.clone()));
+            }
+        }
+    }
+
     fn broadcast_sessions(&self) {
         let seq = self.sessions_seq.fetch_add(1, Ordering::AcqRel) + 1;
         let list = self.list();

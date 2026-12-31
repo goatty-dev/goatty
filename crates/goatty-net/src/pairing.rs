@@ -157,6 +157,12 @@ impl PairToken {
         text_code::find(s, PAIR_TOKEN_PREFIX)
     }
 
+    /// Every code in pasted or scanned text: one text may hold the codes of
+    /// several hosts, one per line.
+    pub fn find_all(s: &str) -> Vec<String> {
+        text_code::find_all(s, PAIR_TOKEN_PREFIX)
+    }
+
     /// Whether this token carries a Tailscale address.
     pub fn has_tailnet(&self) -> bool {
         self.port > 0 && (!self.dns.is_empty() || !self.addr.is_empty())
@@ -397,6 +403,29 @@ pub struct Device {
     /// The name it gave when it paired (its hostname).
     pub name: String,
     pub paired_unix: u64,
+    /// It may let other devices in: see and open the pairing window.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub share: bool,
+    /// The name of the device that handed out the code it paired with, if it
+    /// wasn't this host's user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_by: Option<String>,
+}
+
+/// How long after pairing a device may choose its own access.
+pub const SETUP_WINDOW_SECS: u64 = 10 * 60;
+
+impl Device {
+    pub fn new(key: &str, name: &str) -> Self {
+        Self { key: key.into(), name: name.into(), paired_unix: crate::now_unix(), share: false, shared_by: None }
+    }
+
+    /// Whether the device may still give itself the right to share: right
+    /// after pairing, with a code from this host's user. A code another
+    /// device handed out doesn't count, so the right can't spread by itself.
+    pub fn in_setup(&self, now_unix: u64) -> bool {
+        self.shared_by.is_none() && now_unix.checked_sub(self.paired_unix).is_some_and(|s| s < SETUP_WINDOW_SECS)
+    }
 }
 
 /// The devices paired with this host (`devices.json`).
@@ -418,8 +447,9 @@ impl Devices {
         self.devices.iter().find(|d| d.key == key)
     }
 
-    /// Add or rename a device.
-    pub fn add(&mut self, device: Device) {
+    /// Add or rename a device. One that pairs again keeps its access.
+    pub fn add(&mut self, mut device: Device) {
+        device.share |= self.get(&device.key).is_some_and(|d| d.share);
         self.devices.retain(|d| d.key != device.key);
         self.devices.push(device);
     }
@@ -632,9 +662,9 @@ mod tests {
         let path = dir.path().join("devices.json");
         let mut d = Devices::load(&path).unwrap();
         assert!(d.devices.is_empty());
-        d.add(Device { key: "a".repeat(64), name: "laptop".into(), paired_unix: 1 });
-        d.add(Device { key: "b".repeat(64), name: "desk".into(), paired_unix: 2 });
-        d.add(Device { key: "a".repeat(64), name: "laptop2".into(), paired_unix: 3 });
+        d.add(Device { paired_unix: 1, ..Device::new(&"a".repeat(64), "laptop") });
+        d.add(Device { paired_unix: 2, ..Device::new(&"b".repeat(64), "desk") });
+        d.add(Device { paired_unix: 3, ..Device::new(&"a".repeat(64), "laptop2") });
         d.save(&path).unwrap();
         let mut d = Devices::load(&path).unwrap();
         assert_eq!(d.devices.len(), 2);
@@ -822,5 +852,26 @@ mod tests {
         assert_eq!(shown_addr6("vps\u{7f}\u{1}\u{2}"), None);
         assert_eq!(shown_addr6(&format!("vps\u{7f}{}", "a".repeat(16))), None);
         assert_eq!(shown_addr6(&format!("vps\u{7f}{}", "é".repeat(8))), None);
+    }
+
+    #[test]
+    fn a_text_can_hold_the_codes_of_several_hosts() {
+        let text = "goatty-pair:AAAA\ngoatty-pair:BBBB goatty-pair:CCCC\n'goatty-pair:AAAA'";
+        assert_eq!(PairToken::find_all(text), ["goatty-pair:AAAA", "goatty-pair:BBBB", "goatty-pair:CCCC"]);
+        assert_eq!(PairToken::find_all("goatty-pair:AA\nBB\n\ngoatty-pair:CC"), ["goatty-pair:AABB", "goatty-pair:CC"]);
+        // What a goatty from before this reads: the first.
+        assert_eq!(PairToken::find(text).as_deref(), Some("goatty-pair:AAAA"));
+        assert!(PairToken::find_all("nothing").is_empty());
+    }
+
+    #[test]
+    fn older_device_lists_load_without_rights_and_pairing_again_keeps_them() {
+        let old: Devices = serde_json::from_str(r#"{"devices":[{"key":"k","name":"n","paired_unix":5}]}"#).unwrap();
+        assert!(!old.devices[0].share && old.devices[0].shared_by.is_none());
+        let mut d = old;
+        d.devices[0].share = true;
+        d.add(Device::new("k", "n2"));
+        assert!(d.devices[0].share);
+        assert!(!Device { paired_unix: 100, ..Device::new("k", "n") }.in_setup(99), "a clock set back opens no window");
     }
 }

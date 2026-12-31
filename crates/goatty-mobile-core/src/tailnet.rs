@@ -496,6 +496,9 @@ pub enum FoundCode {
         replaces: Option<String>,
         /// It's only reached in its own network, not over Tailscale.
         near: bool,
+        /// The code pairs with these too ([`crate::App::pair_with_codes`]).
+        #[uniffi(default = [])]
+        others: Vec<String>,
     },
     /// How to reach a host over SSH: ready to save, after a look at it.
     Ssh {
@@ -507,8 +510,9 @@ pub enum FoundCode {
 
 /// The code in `text`, which may have more in it.
 pub(crate) fn read_code(text: &str, saved: &[Host]) -> Result<FoundCode, CoreError> {
-    if let Some(code) = PairToken::find(text) {
-        let t = PairToken::decode(&code).map_err(|_| CoreError::from("This code is damaged. Make a new one on the host.".to_string()))?;
+    let codes = PairToken::find_all(text);
+    if let Some(code) = codes.first() {
+        let t = PairToken::decode(code).map_err(|_| CoreError::from("This code is damaged. Make a new one on the host.".to_string()))?;
         let peers = || saved.iter().filter_map(|h| h.tailnet.as_ref().map(|p| (h, p)));
         let known = peers().any(|(_, p)| p.key == t.key);
         let same = peers().find(|(_, p)| !p.dns.is_empty() && p.dns == t.dns);
@@ -525,6 +529,7 @@ pub(crate) fn read_code(text: &str, saved: &[Host]) -> Result<FoundCode, CoreErr
             known,
             replaces: same.filter(|_| !known).map(|(h, _)| h.label().to_string()),
             near: !t.has_tailnet(),
+            others: codes[1..].iter().filter_map(|c| PairToken::decode(c).ok()).map(|t| t.display_name().to_string()).collect(),
         });
     }
     if let Some(code) = SshCode::find(text) {
@@ -684,6 +689,12 @@ pub struct PairedDevice {
     pub name: String,
     pub paired: u64,
     pub this_phone: bool,
+    /// It may add other devices.
+    #[uniffi(default = false)]
+    pub may_share: bool,
+    /// The device that added it, if it wasn't the host's user.
+    #[uniffi(default = None)]
+    pub shared_by: Option<String>,
 }
 
 /// A device that wants to be paired. Its screen shows `code` too.
@@ -738,6 +749,20 @@ pub struct HostTailscale {
     /// Missing if goattyd there is too old for it.
     #[uniffi(default = None)]
     pub lan: Option<HostLan>,
+    /// This phone may add other devices to it. goatty there from before it
+    /// could forbid that lets everyone.
+    #[uniffi(default = true)]
+    pub may_share: bool,
+    /// Who may do that can be changed from here: goattyd there knows of it.
+    #[uniffi(default = false)]
+    pub knows_access: bool,
+    /// This phone may allow it to itself: it was paired just now, or is
+    /// logged in over SSH.
+    #[uniffi(default = false)]
+    pub may_allow_itself: bool,
+    /// This phone may change that for other devices, logged in over SSH.
+    #[uniffi(default = false)]
+    pub may_allow_others: bool,
 }
 
 /// Ask a host's goattyd who may open it. Blocks.
@@ -804,7 +829,13 @@ fn describe(s: api::NetStatus, knows_lan: bool, me: &str) -> HostTailscale {
         api::RouteStatus::Permission(p) => (Some(p.advice().to_string()), Some(p.direct.clone())),
         api::RouteStatus::Failed { message } => (Some(message.clone()), None),
     };
+    let access = s.access.clone();
+    let as_user = access.as_ref().is_some_and(|a| a.device.is_none());
     HostTailscale {
+        may_share: s.may_share(),
+        knows_access: access.is_some(),
+        may_allow_itself: as_user || access.as_ref().is_some_and(|a| a.share || a.setup),
+        may_allow_others: as_user,
         tailscale,
         on: s.available,
         works: s.available && s.listening && s.route == api::RouteStatus::Active,
@@ -814,7 +845,14 @@ fn describe(s: api::NetStatus, knows_lan: bool, me: &str) -> HostTailscale {
         devices: s
             .devices
             .into_iter()
-            .map(|d| PairedDevice { this_phone: d.key == me, key: d.key, name: d.name, paired: d.paired_unix })
+            .map(|d| PairedDevice {
+                this_phone: d.key == me,
+                key: d.key,
+                name: d.name,
+                paired: d.paired_unix,
+                may_share: d.share,
+                shared_by: d.shared_by,
+            })
             .collect(),
         pairing: s.pairing.map(|w| PairingWindow {
             seconds_left: w.secs_left,
@@ -884,7 +922,8 @@ pub struct Advert {
 pub struct Nearby {
     /// What it calls itself. Anyone can claim a name.
     pub name: String,
-    pub os: Option<String>,
+    /// The saved host's icon, else one for its system.
+    pub icon: String,
     pub address: String,
     pub port: u16,
     pub key: String,
@@ -912,7 +951,7 @@ pub(crate) fn look_nearby(ctx: &Ctx, mut adverts: Vec<Advert>) -> (Vec<Nearby>, 
         let p = embedded::probe(&*Dialer::new(ctx), &target).map_err(|e| log::info!("nearby: {e:#}")).ok()?;
         (p.greeting.key == a.key).then(|| Nearby {
             name: p.greeting.name.chars().filter(|c| !c.is_control()).take(64).collect(),
-            os: p.greeting.os,
+            icon: goatty_net::look::default_icon(p.greeting.os.as_deref().unwrap_or_default()).into(),
             address: a.address.clone(),
             port: a.port,
             key: p.greeting.key,
@@ -931,6 +970,9 @@ pub(crate) fn look_nearby(ctx: &Ctx, mut adverts: Vec<Advert>) -> (Vec<Nearby>, 
         for n in &mut found {
             let Some(host) = hosts.all().iter().find(|h| h.tailnet.as_ref().is_some_and(|p| p.key == n.key)) else { continue };
             let (id, peer) = (host.id.clone(), host.tailnet.clone());
+            if let (icon, true) = ctx.looks.icon(host, None) {
+                n.icon = icon;
+            }
             n.host = Some(id.clone());
             // With more than one address, the one it has stays if it answers.
             let Some(mut peer) = peer.filter(|p| (&p.lan, p.lan_port) != (&n.address, n.port)) else { continue };

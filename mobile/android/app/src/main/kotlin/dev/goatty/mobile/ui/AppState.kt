@@ -53,6 +53,15 @@ sealed interface Screen {
 
     /** With a computer in the same network. */
     data class PairNearby(val computer: Nearby) : Screen
+
+    /** How a host looks and what may be done there. [fresh]: it was paired just now. */
+    data class NextSteps(val id: String, val fresh: Boolean) : Screen
+
+    /** Several hosts were paired with one code. */
+    data class Paired(val ids: List<String>, val problems: List<String>) : Screen
+
+    /** Let another device into several hosts. */
+    data object ShareHosts : Screen
     data object Import : Screen
     data class HostTailscale(val id: String) : Screen
     data object KnownHosts : Screen
@@ -592,6 +601,7 @@ class AppState(val core: Core, val scope: CoroutineScope) {
         const val MOST_TOASTS = 3
 
         /** Steps on the way to a new host. */
-        val Screen.isStep get() = this == Screen.AddHost || this == Screen.Scan || this is Screen.Pair || this is Screen.PairNearby || this == Screen.Import
+        val Screen.isStep get() = this == Screen.AddHost || this == Screen.Scan || this is Screen.Pair || this is Screen.PairNearby || this == Screen.Import ||
+            (this is Screen.NextSteps && fresh) || this is Screen.Paired
     }
 }

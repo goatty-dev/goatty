@@ -68,6 +68,8 @@ pub(crate) struct Liveness {
     watching: AtomicBool,
     /// v21: it sent `WatchSessions { enabled: true }`: it hears `SessionsChanged`.
     watching_sessions: AtomicBool,
+    /// v22: it sent `WatchLook`: it hears `HostLook`.
+    pub(crate) hears_look: AtomicBool,
     /// v21: random 128-bit connection identity for `EvictConnection`.
     pub(crate) token: [u8; 16],
     /// v21: input-dedup lineage token (starts as `token`; inherited from an
@@ -112,6 +114,7 @@ impl Liveness {
             writer,
             watching: AtomicBool::new(false),
             watching_sessions: AtomicBool::new(false),
+            hears_look: AtomicBool::new(false),
             token,
             lineage: Mutex::new(token),
         }
@@ -474,13 +477,19 @@ fn try_reserve_bytes(counter: &Arc<AtomicUsize>, bytes: usize, limit: usize) -> 
 /// Serve one client connection until it closes. Its subscriptions end with
 /// it; the sessions keep running.
 pub(crate) fn handle(daemon: Arc<Daemon>, stream: LocalStream) -> Result<()> {
-    handle_with_drain(daemon, stream, None)
+    serve(daemon, stream, None, None)
 }
 
 /// Like [`handle`], invoking `on_before_restart` after the `Restart` reply has
 /// flushed into `stream` so bridged encrypted connections can drain their relay
-/// before `exec()` replaces the process.
-pub(crate) fn handle_with_drain(daemon: Arc<Daemon>, stream: LocalStream, on_before_restart: Option<Box<dyn Fn() + Send>>) -> Result<()> {
+/// before `exec()` replaces the process. `device`: the key of the paired
+/// device it came from (`None`: this host's user, through the socket).
+pub(crate) fn serve(
+    daemon: Arc<Daemon>,
+    stream: LocalStream,
+    on_before_restart: Option<Box<dyn Fn() + Send>>,
+    device: Option<String>,
+) -> Result<()> {
     let conn = daemon.next_conn.fetch_add(1, Ordering::Relaxed);
     // Unbounded for stream/control: stream frames are limited by each
     // subscriber's window, control replies are tiny, and `FileData` frames
@@ -754,9 +763,9 @@ pub(crate) fn handle_with_drain(daemon: Arc<Daemon>, stream: LocalStream, on_bef
                 }
                 ClientMsg::Net { req, request } => {
                     // Runs `tailscale`: off the reader thread.
-                    let (daemon, tx) = (daemon.clone(), tx.clone());
+                    let (daemon, tx, device) = (daemon.clone(), tx.clone(), device.clone());
                     let spawned = std::thread::Builder::new().name(format!("c{conn}-net")).spawn(move || {
-                        let msg = crate::net::request(&daemon, req, &request);
+                        let msg = crate::net::request(&daemon, device.as_deref(), req, &request);
                         if let Ok(f) = encode(&msg) {
                             let _ = tx.send(Outbound::from(f));
                         }
@@ -1075,6 +1084,13 @@ pub(crate) fn handle_with_drain(daemon: Arc<Daemon>, stream: LocalStream, on_bef
                 }
                 ClientMsg::EvictConnection { token } => {
                     transferred_control.extend(daemon.evict_connection(conn, token));
+                }
+                ClientMsg::WatchLook => {
+                    // Before reading it, so a change in between is heard.
+                    live.hears_look.store(true, Ordering::Release);
+                    if let Some(look) = crate::net::look() {
+                        reply(look);
+                    }
                 }
                 ClientMsg::WatchSessions { enabled } => {
                     let prev = live.watching_sessions.swap(enabled, Ordering::AcqRel);

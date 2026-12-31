@@ -47,7 +47,7 @@ use crate::ui::style::{Ui, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
 /// About how wide the QR code is: its small modules still scan from an arm's length.
-const QR_WIDTH: f32 = 264.;
+pub(super) const QR_WIDTH: f32 = 264.;
 
 /// Search labels of the rows inside Advanced: a search for one opens it.
 const ADVANCED_ROWS: [&str; 6] = [
@@ -87,7 +87,7 @@ pub struct NetPage {
     /// An SSH host to pair over its SSH connection.
     pub ssh_input: Entity<TextInput>,
     /// The "Add a computer" panel is open.
-    adding: bool,
+    pub(super) adding: bool,
     /// Whom the pairing window is for.
     pairs: Pairs,
     /// The pairing window's code and the QR code drawn from it.
@@ -98,6 +98,10 @@ pub struct NetPage {
     unpair: Option<String>,
     /// Advanced is unfolded.
     advanced: bool,
+    /// "Add a device to several computers", while it's open.
+    pub(super) share: Option<super::next_steps::ShareMany>,
+    /// The device that was just let in, to ask about once there's a window.
+    pub(super) let_in: Option<Device>,
     /// Refreshes the status while the pairing window is open.
     poll: Option<Task<()>>,
     /// Bumped when the window follows another host: replies to requests
@@ -162,6 +166,8 @@ impl NetPage {
             server: false,
             unpair: None,
             advanced: false,
+            share: None,
+            let_in: None,
             poll: None,
             host_gen: 0,
             seq: 0,
@@ -195,6 +201,40 @@ fn just_paired<'a>(old: &NetStatus, new: &'a NetStatus) -> Option<&'a Device> {
     new.devices.iter().find(|d| !old.devices.iter().any(|o| o.key == d.key && o.paired_unix == d.paired_unix))
 }
 
+/// Open the pairing window through `net`, unless it is open: then its codes
+/// stay valid. Turns sharing on when there's no way in yet; for a phone every
+/// way: it may not have Tailscale, and it leaves the house. Blocks.
+pub(super) fn open_pairing(net: impl Fn(&Request) -> anyhow::Result<NetStatus>, phone: bool) -> anyhow::Result<NetStatus> {
+    // What the page last saw may be old: it isn't refreshed while another one shows.
+    let s = net(&Request::Status)?;
+    if s.pairing.is_some() {
+        return Ok(s);
+    }
+    // Respect whichever transport(s) the user already opted into.
+    // Only enable a transport automatically when neither is enabled yet.
+    if !s.available && !s.lan_available {
+        let tailscale = s.tailscale.running().is_some();
+        if phone {
+            let lan = net(&Request::EnableLan { port: None });
+            // Tailscale may need root for it; the local network is enough then.
+            let ts = tailscale && net(&Request::Enable { port: None }).is_ok();
+            if !ts {
+                lan?;
+            }
+        } else if tailscale {
+            if let Err(e) = net(&Request::Enable { port: None }) {
+                // Tailscale needs root permission or failed: try private LAN if available.
+                if net(&Request::EnableLan { port: None }).is_err() {
+                    return Err(e);
+                }
+            }
+        } else {
+            net(&Request::EnableLan { port: None })?;
+        }
+    }
+    net(&Request::OpenPairing { secs: None })
+}
+
 /// How a device reaches a host: (over its local network, over Tailscale).
 fn reach(s: &NetStatus) -> (bool, bool) {
     (s.lan_listening && !s.lan_addrs.is_empty(), s.route == RouteStatus::Active)
@@ -215,8 +255,17 @@ fn days_ago(then_unix: u64) -> String {
     }
 }
 
+/// `Paired today · through Pixel 9`.
+fn paired_when(d: &Device) -> String {
+    let when = format!("Paired {}", days_ago(d.paired_unix));
+    match &d.shared_by {
+        Some(by) => format!("{when} · through {by}"),
+        None => when,
+    }
+}
+
 /// A monospace pill with a Copy button (for commands and pairing codes).
-fn copyable(
+pub(super) fn copyable(
     id: impl Into<gpui::ElementId>,
     value: String,
     copied_msg: &'static str,
@@ -373,6 +422,10 @@ impl SettingsWindow {
                             .body(format!("It can open {here} now"))
                             .key("settings.net.paired"),
                     );
+                    // Not while a goattyd from before v22 answers: it has nothing to choose.
+                    if s.access.is_some() {
+                        self.net.let_in = Some(d.clone());
+                    }
                 }
                 let token = s.pairing.as_ref().and_then(|w| w.token.as_deref());
                 if self.net.qr.as_ref().map(|(t, _)| t.as_str()) != token {
@@ -389,7 +442,7 @@ impl SettingsWindow {
 
     /// Send `reqs` to the host in order (stopping at the first that fails);
     /// show the status after them, or say what went wrong.
-    fn net_do(&mut self, reqs: Vec<Request>, cx: &mut Context<'_, Self>) {
+    pub(super) fn net_do(&mut self, reqs: Vec<Request>, cx: &mut Context<'_, Self>) {
         let Some(link) = self.link.clone() else { return };
         if self.net.busy || reqs.is_empty() {
             return;
@@ -439,6 +492,7 @@ impl SettingsWindow {
         let Some(link) = self.link.clone() else { return };
         self.net.pairs = pairs;
         self.net.adding = false;
+        self.close_share_many(cx);
         if pairs == Pairs::Phone {
             self.scroll.reset();
         }
@@ -451,40 +505,7 @@ impl SettingsWindow {
         self.net.changed = seq;
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_executor()
-                .spawn(async move {
-                    // What this page last saw may be old: it isn't refreshed while another one shows.
-                    let s = link.net(&Request::Status)?;
-                    // Already open: only shown differently, and its codes stay valid.
-                    if s.pairing.is_some() {
-                        return Ok(s);
-                    }
-                    // Respect whichever transport(s) the user already opted into.
-                    // Only enable a transport automatically when neither is enabled yet.
-                    if !s.available && !s.lan_available {
-                        let tailscale = s.tailscale.running().is_some();
-                        if pairs == Pairs::Phone {
-                            let lan = link.net(&Request::EnableLan { port: None });
-                            // Tailscale may need root for it; the local network is enough then.
-                            let ts = tailscale && link.net(&Request::Enable { port: None }).is_ok();
-                            if !ts {
-                                lan?;
-                            }
-                        } else if tailscale {
-                            if let Err(e) = link.net(&Request::Enable { port: None }) {
-                                // Tailscale needs root permission or failed: try private LAN if available.
-                                if link.net(&Request::EnableLan { port: None }).is_err() {
-                                    return Err(e);
-                                }
-                            }
-                        } else {
-                            link.net(&Request::EnableLan { port: None })?;
-                        }
-                    }
-                    link.net(&Request::OpenPairing { secs: None })
-                })
-                .await;
+            let result = cx.background_executor().spawn(async move { open_pairing(|r| link.net(r), pairs == Pairs::Phone) }).await;
             let _ = this.update(cx, |view, cx| {
                 if view.net.host_gen != host_gen {
                     return;
@@ -563,8 +584,9 @@ impl SettingsWindow {
         self.net.device_code.update(cx, |i, cx| i.set_text("", cx));
         self.net.pairing_device = None;
         cx.notify();
-        if let Some(tok) = goatty_net::pairing::PairToken::find(&code) {
-            tailnet::pair_token(cx, tok);
+        let tokens = goatty_net::pairing::PairToken::find_all(&code);
+        if !tokens.is_empty() {
+            tailnet::pair_tokens(cx, tokens);
         } else {
             tailnet::pair_device_short_code(cx, fd.device, code);
         }
@@ -700,7 +722,19 @@ impl SettingsWindow {
                             ui,
                             self.act(cx, |v, cx| v.net_show_code(Pairs::Computer, cx)),
                         )
-                    }),
+                    })
+                    .child(kit::focus_target(
+                        ui,
+                        "Add a device to several computers",
+                        div().child(button_with(
+                            "net-share-many",
+                            Some(Icon::QrCode),
+                            "Add a device to several",
+                            ButtonKind::Normal,
+                            ui,
+                            self.act(cx, |v, cx| v.open_share_many(cx)),
+                        )),
+                    )),
             )
             .child(
                 div()
@@ -1206,6 +1240,18 @@ impl SettingsWindow {
             if colored {
                 controls = controls.child(self.host_color_button(ui, &p.name, &p.name, cx));
             }
+            if p.out
+                && let Some(dns) = p.dns.clone()
+            {
+                let host = crate::hosts::HostRef::Tailnet { dns: dns.clone(), name: p.name.clone() };
+                controls = controls.child(icon_button(
+                    SharedString::from(format!("net-steps-{dns}")),
+                    Icon::Sliders,
+                    "Look and access",
+                    ui,
+                    self.act_window(cx, move |v, window, cx| v.open_steps(vec![host.clone()], false, window, cx)),
+                ));
+            }
             let host_id_for_pair = p.dns.clone().unwrap_or_default();
             let pairing_open_here = self.net.pairing_device.as_deref() == Some(host_id_for_pair.as_str()) && !host_id_for_pair.is_empty();
             if p.out
@@ -1273,7 +1319,7 @@ impl SettingsWindow {
                     }
                 }));
             }
-            let icon = if p.out || p.inbound.is_some() { Icon::Monitor } else { Icon::Globe };
+            let icon = if p.out || p.inbound.is_some() { crate::host_look::icon(&p.name, Icon::Monitor) } else { Icon::Globe };
             let editor =
                 (colored && self.hosts.editing.as_deref() == Some(p.name.as_str())).then(|| self.host_color_editor(ui, &p.name, cx));
             let pair_inline = (pairing_open_here && !p.out).then(|| {
@@ -1320,7 +1366,11 @@ impl SettingsWindow {
                             }),
                     )
             });
+            let share = p.inbound.as_ref().filter(|_| local).map(|d| (d.key.clone(), d.share));
             sec = sec.child(row(ui, p.name).icon(icon).desc(desc).control(controls)).children(editor).children(pair_inline);
+            if let Some((key, share)) = share {
+                sec = sec.child(self.share_row(ui, &format!("net-share-{}", &key[..16.min(key.len())]), &key, share, "this computer", cx));
+            }
         }
         sec.footer(format!(
             "Paired and discovered devices also appear in the host switcher{}.",
@@ -1373,9 +1423,15 @@ impl SettingsWindow {
                 Some(id) => SharedString::from(id.clone()).into(),
                 None => "net-pair-open".into(),
             };
-            sec = sec.child(row(ui, d.name.clone()).icon(Icon::Monitor).desc(format!("Paired {}", days_ago(d.paired_unix))).control(
-                self.unpair_button(ui, ids[i].clone(), after, cx, move |v, cx| v.net_do(vec![Request::Revoke { key: key.clone() }], cx)),
-            ));
+            sec = sec.child(row(ui, d.name.clone()).icon(Icon::Monitor).desc(paired_when(d)).control(self.unpair_button(
+                ui,
+                ids[i].clone(),
+                after,
+                cx,
+                move |v, cx| v.net_do(vec![Request::Revoke { key: key.clone() }], cx),
+            )));
+            let id = format!("net-share-{}", &d.key[..16.min(d.key.len())]);
+            sec = sec.child(self.share_row(ui, &id, &d.key, d.share, label, cx));
         }
         sec
     }
@@ -1494,7 +1550,7 @@ impl SettingsWindow {
         if self.net.adding {
             page = page.child(self.add_panel(ui, cx));
         }
-        page = page.children(code);
+        page = page.children(code).children(self.share_panel(ui, cx));
         if let Some(problem) = s.filter(|_| !shown).and_then(|s| self.route_problem(ui, s, cx)) {
             page = page.child(problem);
         }
@@ -1522,16 +1578,16 @@ fn device_via(d: &goatty_net::discovery::DiscoveredDevice) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use goatty_net::gateway::PairingWindow;
 
     use super::*;
 
-    fn device(key: &str, paired_unix: u64) -> Device {
-        Device { key: key.into(), name: format!("phone {key}"), paired_unix }
+    pub(in crate::settings_window) fn device(key: &str, paired_unix: u64) -> Device {
+        Device { paired_unix, ..Device::new(key, &format!("phone {key}")) }
     }
 
-    fn status(open: bool, devices: Vec<Device>) -> NetStatus {
+    pub(in crate::settings_window) fn status(open: bool, devices: Vec<Device>) -> NetStatus {
         NetStatus {
             tailscale: State::NotInstalled,
             available: false,
@@ -1546,6 +1602,7 @@ mod tests {
             lan_listening: true,
             lan_addrs: vec!["192.168.1.20".into()],
             lan_error: None,
+            access: None,
         }
     }
 

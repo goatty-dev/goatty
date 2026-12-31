@@ -12,7 +12,8 @@ use goatty_config::cli_style::{self as st, eprintln, print, println};
 use goatty_net::api::{NetStatus, Request, RouteStatus};
 use goatty_net::gateway::PendingPair;
 use goatty_net::identity::short;
-use goatty_net::pairing::spaced;
+use goatty_net::look::ICONS;
+use goatty_net::pairing::{Device, spaced};
 
 #[derive(Subcommand)]
 pub enum NetCmd {
@@ -73,6 +74,19 @@ pub enum NetCmd {
     },
     /// The devices paired with this computer.
     Devices,
+    /// Let a paired device add more devices to this computer, or stop that.
+    Access {
+        /// Its name, or the first 8 or more characters of its key (from `devices`).
+        device: String,
+        /// Whether it may hand out this computer's pairing codes.
+        #[arg(long, value_parser = clap::builder::BoolishValueParser::new(), action = clap::ArgAction::Set, value_name = "on|off")]
+        share: bool,
+    },
+    /// This computer's icon in every goatty (without NAME: the icons there are).
+    Icon {
+        /// One of the listed names, or `default`.
+        name: Option<String>,
+    },
     /// Forget a paired device (the first 8 or more characters of its key, from `devices`).
     Revoke { key: String },
     /// Turn all remote availability off and forget every paired device.
@@ -177,6 +191,31 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
             let mut c = Control::connect_local(client)?;
             print_devices(&request(&mut c, &Request::Status)?);
         }
+        NetCmd::Access { device, share } => {
+            let mut c = Control::connect_local(client)?;
+            let d = find_device(&request(&mut c, &Request::Status)?.devices, &device)?;
+            request(&mut c, &Request::SetAccess { key: d.key, share })?;
+            let what = if share { "can add other devices to this computer now." } else { "can't add other devices any more." };
+            println!("{} {what}", st::name(&d.name));
+        }
+        NetCmd::Icon { name: None } => {
+            for (name, label) in ICONS {
+                println!("  {} {}", st::name(format!("{name:<16}")), st::dim(label));
+            }
+        }
+        NetCmd::Icon { name: Some(name) } => {
+            let icon = (name != "default").then_some(name);
+            if let Some(n) = icon.as_deref().filter(|n| !goatty_net::look::is_icon(n)) {
+                bail!("no icon is called {n:?}: `goattyd net icon` lists them");
+            }
+            let mut c = connect_or_start(client)?;
+            let now =
+                goatty_shell::Dirs::from_env().map(|d| goatty_net::look::own(&goatty_net::Paths::new(d.tailnet_dir()))).unwrap_or_default();
+            let look = now.changed(icon, now.color.clone());
+            let reply = c.net(serde_json::to_string(&Request::SetLook { look })?)?;
+            serde_json::from_str::<goatty_net::api::Reply>(&reply)?.into_look()?;
+            println!("{} Every goatty connected to this computer shows it.", st::good("Icon changed."));
+        }
         NetCmd::Revoke { key } => {
             let mut c = Control::connect_local(client)?;
             let s = request(&mut c, &Request::Revoke { key })?;
@@ -189,6 +228,17 @@ pub fn run(cmd: NetCmd, client: &str) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The device meant by its name or the start of its key.
+fn find_device(devices: &[Device], what: &str) -> Result<Device> {
+    let named: Vec<&Device> = devices.iter().filter(|d| d.name.eq_ignore_ascii_case(what)).collect();
+    let by_key = || devices.iter().filter(|d| what.len() >= 8 && d.key.starts_with(what)).collect();
+    match (if named.is_empty() { by_key() } else { named }).as_slice() {
+        [one] => Ok((*one).clone()),
+        [] => bail!("no paired device is called {what:?}: see `goattyd net devices`"),
+        _ => bail!("several devices are called {what:?}: use the start of the key from `goattyd net devices`"),
+    }
 }
 
 fn maybe_print_service_tip() {
@@ -266,11 +316,13 @@ fn print_devices(s: &NetStatus) {
     println!("{}", st::heading("Paired devices:"));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     for d in &s.devices {
+        let by = d.shared_by.as_ref().map(|n| format!(" through {n}")).unwrap_or_default();
+        let share = if d.share { ", can add devices" } else { "" };
         println!(
             "  {} {}  {}",
             st::name(format!("{:<24}", d.name)),
             &d.key[..16.min(d.key.len())],
-            st::dim(format!("paired {}", ago(now.saturating_sub(d.paired_unix))))
+            st::dim(format!("paired {}{by}{share}", ago(now.saturating_sub(d.paired_unix))))
         );
     }
 }
@@ -522,6 +574,15 @@ pub fn copy_to_clipboard(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_device_is_found_by_name_or_key() {
+        let d = [Device::new("aaaabbbbcc", "Phone"), Device::new("ddddeeeeff", "tab"), Device::new("ddddeeee00", "tab")];
+        assert_eq!(find_device(&d, "phone").unwrap().key, "aaaabbbbcc");
+        assert_eq!(find_device(&d, "ddddeeeef").unwrap().key, "ddddeeeeff");
+        assert!(find_device(&d, "tab").unwrap_err().to_string().contains("several"));
+        assert!(find_device(&d, "aaaa").is_err() && find_device(&d, "ddddeeee").is_err());
+    }
 
     #[test]
     fn the_code_is_alone_on_its_line() {

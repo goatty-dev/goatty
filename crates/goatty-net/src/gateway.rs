@@ -448,6 +448,8 @@ struct PairingState {
     /// Single-use 8-char Crockford Base32 short code (`XXXX-XXXX`) active for
     /// the current pairing window.
     short_code: Option<String>,
+    /// The device that opened the window, if it wasn't this host's user.
+    shared_by: Option<String>,
 }
 
 impl PairingState {
@@ -517,6 +519,12 @@ impl Gateway {
     /// pairing codes (a 128-bit token secret and an 8-character short code)
     /// for this window.
     pub fn open_pairing(&self, duration: Duration) {
+        self.open_pairing_for(duration, None);
+    }
+
+    /// [`Self::open_pairing`], asked for by the paired device named
+    /// `shared_by`: who pairs now was let in by that device.
+    pub fn open_pairing_for(&self, duration: Duration, shared_by: Option<String>) {
         let secret = crate::random::<16>().ok().map(|b| hex(&b));
         let short_code = pairing::generate_short_code().ok();
         let mut p = self.pairing.lock();
@@ -526,7 +534,22 @@ impl Gateway {
         p.withdrawn.clear();
         p.token_secret = secret;
         p.short_code = short_code;
+        p.shared_by = shared_by;
         self.changed.notify_all();
+    }
+
+    /// Let the paired device `key` share this host, or not any more.
+    pub fn set_share(&self, key: &str, share: bool) -> Result<()> {
+        let _lock = self.devices.lock();
+        let mut d = Devices::load(&self.paths.devices())?;
+        let Some(device) = d.devices.iter_mut().find(|d| d.key == key) else {
+            bail!("no device with that key is paired");
+        };
+        if device.share != share {
+            device.share = share;
+            d.save(&self.paths.devices())?;
+        }
+        Ok(())
     }
 
     /// Stop accepting pairing requests; waiting ones are rejected and any
@@ -581,13 +604,13 @@ impl Gateway {
 
     /// Directly authorize a device's public key on this host (used over an
     /// already-authenticated local or SSH control link).
-    pub fn authorize_device(&self, key: &str, name: &str) -> Result<Device> {
+    pub fn authorize_device(&self, key: &str, name: &str, shared_by: Option<String>) -> Result<Device> {
         if !identity::is_public_key(key) {
             bail!("invalid device public key");
         }
         let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
         let name = if name.is_empty() { "goatty".into() } else { name };
-        let device = Device { key: key.into(), name: name.clone(), paired_unix: crate::now_unix() };
+        let device = Device { shared_by, ..Device::new(key, &name) };
         let _lock = self.devices.lock();
         let mut d = Devices::load(&self.paths.devices())?;
         d.add(device.clone());
@@ -833,7 +856,7 @@ impl Gateway {
                 false
             } else {
                 let mut d = Devices::load(&self.paths.devices())?;
-                d.add(Device { key: key.into(), name: name.clone(), paired_unix: crate::now_unix() });
+                d.add(Device { shared_by: p.shared_by.clone(), ..Device::new(key, &name) });
                 d.save(&self.paths.devices())?;
                 // Single-use: close the pairing window and reject any waiting requests.
                 p.open_until = None;
@@ -998,7 +1021,7 @@ impl Gateway {
                 false
             } else {
                 let mut d = Devices::load(&self.paths.devices())?;
-                d.add(Device { key: key.into(), name: name.clone(), paired_unix: crate::now_unix() });
+                d.add(Device { shared_by: p.shared_by.clone(), ..Device::new(key, &name) });
                 d.save(&self.paths.devices())?;
                 p.open_until = None;
                 p.token_secret = None;
@@ -1039,7 +1062,7 @@ impl Gateway {
         let name = if name.is_empty() { "goatty".into() } else { name };
         let code = pairing::code(host_key, n.pair, key, n.client);
         let epoch = *self.devices.lock();
-        let id = {
+        let (id, shared_by) = {
             let mut p = self.pairing.lock();
             if !p.is_open() {
                 drop(p);
@@ -1059,7 +1082,7 @@ impl Gateway {
             let id = p.next_id;
             p.pending.push((PendingPair { id, name: name.clone(), key: key.into(), code: code.clone() }, None));
             self.changed.notify_all();
-            id
+            (id, p.shared_by.clone())
         };
         log::info!("pairing request from {name} ({}), code {code}", identity::short(key));
         let sig = self.identity.sign(&transcript(PAIR_HOST, host_key, n.pair, key, n.client));
@@ -1068,7 +1091,7 @@ impl Gateway {
                 let decided = self.wait_for_decision(stream, id);
                 match decided {
                     Outcome::Paired => {
-                        let device = Device { key: key.into(), name: name.clone(), paired_unix: crate::now_unix() };
+                        let device = Device { shared_by, ..Device::new(key, &name) };
                         self.save_and_tell(stream, device, epoch, &mut before_answer)
                     }
                     other => Ok(other),
@@ -1709,8 +1732,8 @@ mod tests {
     fn a_client_that_goes_while_its_saved_isnt_paired() {
         let dir = tempfile::tempdir().unwrap();
         let g = gateway(dir.path());
-        let other = g.authorize_device(&Identity::generate().unwrap().public(), "other").unwrap();
-        let phone = |name: &str, at| Device { key: "ab".repeat(32), name: name.into(), paired_unix: at };
+        let other = g.authorize_device(&Identity::generate().unwrap().public(), "other", None).unwrap();
+        let phone = |name: &str, at| Device { paired_unix: at, ..Device::new(&"ab".repeat(32), name) };
         let gone = [
             ("before the save", Fading { there: 1, writes: 9 }),
             ("after the save", Fading { there: 2, writes: 9 }),
@@ -1954,7 +1977,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = gateway(dir.path());
         let me = Identity::generate().unwrap();
-        g.authorize_device(&me.public(), "phone").unwrap();
+        g.authorize_device(&me.public(), "phone", None).unwrap();
 
         // Plaintext auth is refused when encryption is required (LAN TCP).
         let (mut r, mut w, host) = connect_with(&g, true);
@@ -2099,8 +2122,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let g = gateway(dir.path());
         let me = Identity::generate().unwrap();
-        assert!(g.authorize_device("not-a-key", "laptop").is_err());
-        let d = g.authorize_device(&me.public(), "laptop").unwrap();
+        assert!(g.authorize_device("not-a-key", "laptop", None).is_err());
+        let d = g.authorize_device(&me.public(), "laptop", None).unwrap();
         assert_eq!(d.key, me.public());
         assert_eq!(d.name, "laptop");
 

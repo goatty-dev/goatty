@@ -650,6 +650,22 @@ impl Workspace {
                 );
             }
         }
+        // Its icon, and what it and this computer may do with each other.
+        if let Some(host) = self.tabs.get(g.tabs[0]).and_then(|t| t.host.as_ref()).and_then(super::host_ref_of) {
+            let plain = matches!(self.tabs.get(g.tabs[0]).and_then(|t| t.host.as_ref()), Some(crate::session::Spawner::Plain { .. }));
+            if !plain {
+                entries.push(
+                    Item::new(
+                        if g.local { "Icon and color…" } else { "Icon and access…" },
+                        move |_: &mut Window, cx: &mut gpui::App| {
+                            crate::settings_window::open_next_steps(cx, vec![host.clone()], false);
+                        },
+                    )
+                    .icon(g.icon)
+                    .into(),
+                );
+            }
+        }
         entries.push(
             Item::new(
                 "Settings for this host",
@@ -744,7 +760,7 @@ impl Workspace {
         let set = |color: Option<HostColor>| {
             let host = host.to_string();
             move |_: &mut Window, cx: &mut gpui::App| {
-                AppSettings::update(cx, |s| super::groups::choose_color(&mut s.tabs, &host, color));
+                crate::host_look::choose_color(&host, color, cx);
             }
         };
         let mut entries: Vec<Entry> = HostColor::PALETTE
@@ -895,26 +911,32 @@ impl Workspace {
                 Item::new(format!("New tab on {}", g.label), move |window: &mut Window, cx: &mut gpui::App| {
                     let _ = me.update(cx, |this, cx| this.new_tab_in_group(&key, window, cx));
                 })
-                .icon(if g.local { Icon::Monitor } else { Icon::Server })
+                .icon(g.icon)
                 .disabled(matches!(g.key, super::groups::HostKey::Connecting(_)).then_some("Still connecting"))
                 .into(),
             );
         }
         // Every host goatty knows: this computer, its WSL distributions, your
         // SSH hosts, paired tailnet computers.
-        let mut hosts: Vec<Entry> = vec![Item::new("This computer", on_host(HostRef::Local, false)).icon(Icon::Monitor).into()];
+        let mut hosts: Vec<Entry> =
+            vec![Item::new("This computer", on_host(HostRef::Local, false)).icon(crate::host_look::local_icon()).into()];
         let distros = crate::wsl::current(cx);
         if !distros.is_empty() {
             hosts.push(Entry::Header("WSL".into()));
             for d in &distros {
-                hosts.push(Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false)).icon(Icon::Linux).into());
+                hosts.push(
+                    Item::new(d.name.clone(), on_host(HostRef::Wsl(d.name.clone()), false))
+                        .icon(crate::host_look::icon(&d.name, Icon::Linux))
+                        .into(),
+                );
             }
         }
         let ssh = crate::hosts::listed(cx);
         if !ssh.is_empty() {
             hosts.push(Entry::Header("SSH".into()));
             for e in ssh {
-                let mut item = Item::new(e.label.clone(), on_host(HostRef::Ssh(e.host.clone()), e.plain)).icon(Icon::Server);
+                let mut item = Item::new(e.label.clone(), on_host(HostRef::Ssh(e.host.clone()), e.plain))
+                    .icon(crate::host_look::icon(&e.host, Icon::Server));
                 item.shortcut = e.plain.then(|| "plain SSH".into());
                 hosts.push(item.into());
             }
@@ -924,7 +946,7 @@ impl Workspace {
             hosts.push(Entry::Header("Network".into()));
             for e in tailnet {
                 let host = HostRef::Tailnet { dns: e.dns.clone(), name: e.name.clone() };
-                hosts.push(Item::new(e.label.clone(), on_host(host, false)).icon(Icon::Globe).into());
+                hosts.push(Item::new(e.label.clone(), on_host(host, false)).icon(crate::host_look::icon(&e.name, Icon::Globe)).into());
             }
         }
         hosts.push(Entry::Separator);

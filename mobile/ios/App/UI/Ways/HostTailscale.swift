@@ -87,6 +87,7 @@ struct HostTailscaleScreen: View {
             nearby: { on in change { try core.app.setNear(host: id, on: on) } },
             pairing: { on in change { try core.app.setPairingOpen(host: id, open: on) } },
             decide: { r, yes in change { try core.app.decidePairing(host: id, request: r.id, accept: yes) } },
+            share: { d, on in change { try core.app.letShare(host: id, key: d.key, share: on) } },
             revoke: { d in
                 if d.thisPhone && host.way == .tailscale {
                     unpair()
@@ -124,7 +125,7 @@ struct HostTailscaleScreen: View {
         }, done: { added in
             busy = false
             state.say("\(label) works without SSH now")
-            state.replace(.host(added))
+            state.replace(.nextSteps(added, fresh: true))
         }, failed: { e in
             busy = false
             state.say(e.words)
@@ -138,6 +139,8 @@ struct TailscaleActions {
     var nearby: (Bool) -> Void = { _ in }
     var pairing: (Bool) -> Void = { _ in }
     var decide: (PairRequest, Bool) -> Void = { _, _ in }
+    /// Whether a device may add others.
+    var share: (PairedDevice, Bool) -> Void = { _, _ in }
     var revoke: (PairedDevice) -> Void = { _ in }
     var thisPhone: () -> Void = {}
     var copy: (String) -> Void = { _ in }
@@ -161,6 +164,7 @@ extension TailscaleState {
 /// What the user is asked about before it happens.
 private enum Sure {
     case unpair(PairedDevice)
+    case share(PairedDevice)
     case off
     case offNearby
 }
@@ -260,10 +264,14 @@ struct HostTailscalePage: View {
 
     @ViewBuilder private func pairingPart(_ now: HostTailscale, _ proxy: ScrollViewProxy) -> some View {
         if open(now) {
-            if let window = now.pairing {
+            if let window = now.pairing, now.mayShare {
                 PairingPart(p: window, busy: busy, act: act, proxy: proxy)
-            } else {
+            } else if now.mayShare {
                 QuietButton("Pair another device", .plus, wide: true, busy: busy) { act.pairing(true) }
+            } else if now.mayAllowItself, let me = now.devices.first(where: { $0.thisPhone }) {
+                QuietButton("Let this phone add other devices", .qrCode, wide: true, busy: busy) { act.share(me, true) }
+            } else {
+                BodyText("This phone may not add other devices. You can allow it on \(host), in its settings under Network.", goatty.muted.c)
             }
         }
     }
@@ -283,24 +291,28 @@ struct HostTailscalePage: View {
             BodyText("None yet.", goatty.muted.c)
         } else {
             RowGroup {
-                ForEach(sorted(now.devices), id: \.key) { d in device(d) }
+                ForEach(sorted(now.devices), id: \.key) { d in device(d, now) }
             }
         }
     }
 
-    private func since(_ d: PairedDevice) -> String {
+    private func since(_ d: PairedDevice, _ now: HostTailscale) -> String {
         var parts: [String] = []
         if d.paired > 0 {
             let date = Date(timeIntervalSince1970: TimeInterval(d.paired))
             parts.append("Since " + date.formatted(date: .abbreviated, time: .omitted))
         }
         if !d.thisPhone { parts.append("key " + String(d.key.suffix(6))) }
+        if let by = d.sharedBy { parts.append("added by \(by)") }
+        if now.knowsAccess && d.mayShare { parts.append("may add others") }
         let text = parts.joined(separator: ", ")
         return text.prefix(1).uppercased() + String(text.dropFirst())
     }
 
-    private func device(_ d: PairedDevice) -> some View {
-        Item(d.name, since(d))
+    private func device(_ d: PairedDevice, _ now: HostTailscale) -> some View {
+        // Whether it may add others: from here only with a login, or for this phone.
+        let change = now.knowsAccess && !busy && (now.mayAllowOthers || (d.thisPhone && now.mayAllowItself))
+        return Item(d.name, since(d, now), onClick: change ? { asking = .share(d) } : nil)
             .leading { IconTile(d.thisPhone ? .smartphone : .monitor) }
             .controls {
                 if d.thisPhone { Pill("This phone", goatty.accentTone) }
@@ -313,6 +325,14 @@ struct HostTailscalePage: View {
         case .unpair(let d):
             Ask("Unpair \(d.name)?", confirm: "Unpair", danger: true, onConfirm: { asking = nil; act.revoke(d) }, onDismiss: { asking = nil }) {
                 BodyText(d.thisPhone ? "This phone can't open \(host) without SSH again until you pair it anew." : "It can't connect again. If it's connected right now, an up to date goattyd on \(host) ends that too.")
+            }
+        case .share(let d):
+            let on = !d.mayShare
+            Ask(
+                on ? "Let \(d.name) add devices?" : "Stop \(d.name) from adding devices?", confirm: on ? "Allow" : "Stop",
+                onConfirm: { asking = nil; act.share(d, on) }, onDismiss: { asking = nil }
+            ) {
+                BodyText(on ? "It can then show codes that let others open \(host). Do this only for a device you trust." : "Devices it added stay paired. Unpair them here if you don't want them.")
             }
         // This very connection goes over it.
         case .off:

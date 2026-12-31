@@ -64,7 +64,7 @@ impl HostsPage {
             ColorPickerEvent::Committed(c) => {
                 if let Some(host) = view.hosts.editing.clone() {
                     view.hosts.pending = None;
-                    AppSettings::update(cx, |s| s.tabs.set_host_color(&host, Some(HostColor::Custom(c))));
+                    crate::host_look::choose_color(&host, Some(HostColor::Custom(c)), cx);
                 }
             }
         }));
@@ -131,7 +131,7 @@ impl SettingsWindow {
     /// A palette color for `host`, or `None`: automatic again.
     fn set_host_color(&mut self, host: &str, color: Option<HostColor>, cx: &mut Context<'_, Self>) {
         self.hosts.pending = None;
-        AppSettings::update(cx, |s| groups::choose_color(&mut s.tabs, host, color));
+        crate::host_look::choose_color(host, color, cx);
         let shown = Self::host_rgb(host, cx);
         self.hosts.picker.update(cx, |p, cx| p.open(shown, cx));
         cx.notify();
@@ -140,18 +140,17 @@ impl SettingsWindow {
     /// The picker moved to `color`: show it live, and save it once it settles.
     fn host_color_changed(&mut self, color: Color, cx: &mut Context<'_, Self>) {
         let Some(host) = self.hosts.editing.clone() else { return };
-        AppSettings::preview(cx, |s| s.tabs.set_host_color(&host, Some(HostColor::Custom(color))));
+        crate::host_look::preview_color(&host, HostColor::Custom(color), cx);
         self.hosts.pending = Some((host, color));
         cx.notify();
     }
 
-    /// Write a live color change to settings.json.
+    /// Keep a live color change.
     fn flush_host_color(&mut self, cx: &mut App) {
         if let Some((host, color)) = self.hosts.pending.take() {
             // Something else (the group's menu) chose a color since: that one stays.
-            let shown = cx.global::<AppSettings>().client.tabs.host_color(&host);
-            if shown == Some(HostColor::Custom(color)) {
-                AppSettings::update(cx, |s| s.tabs.set_host_color(&host, Some(HostColor::Custom(color))));
+            if crate::host_look::previewed(&host) == Some(HostColor::Custom(color)) {
+                crate::host_look::choose_color(&host, Some(HostColor::Custom(color)), cx);
             }
         }
     }
@@ -166,7 +165,7 @@ impl SettingsWindow {
         let el = div()
             .id(id.clone())
             .role(gpui::Role::Button)
-            .aria_label(SharedString::from(format!("Color of {label}'s tabs")))
+            .aria_label(SharedString::from(format!("Icon and color of {label}")))
             .aria_expanded(open)
             .flex_shrink_0()
             .size(px(22.))
@@ -174,17 +173,17 @@ impl SettingsWindow {
             .bg(color)
             .cursor_pointer()
             .hover(|s| s.opacity(0.85))
-            .tooltip(tooltip(format!("Color of {label}'s tabs")))
+            .tooltip(tooltip(format!("Icon and color of {label}")))
             .on_click(cx.listener(move |v, _, _, cx| v.toggle_host_color(&host, cx)));
         focus::tab(el, &id, ui, Ring::Outer, Scroller::Page).into_any_element()
     }
 
-    /// Under a host's row while its color is edited: the theme's colors, back
-    /// to automatic, and the picker for any other color.
-    pub(super) fn host_color_editor(&self, ui: Ui, host: &str, cx: &Context<'_, Self>) -> AnyElement {
+    /// The theme's colors for `host`, and back to automatic. `at` tells the
+    /// controls of several places apart.
+    pub(super) fn color_choices(&self, ui: Ui, at: &str, host: &str, cx: &Context<'_, Self>) -> gpui::Div {
         let app = cx.global::<AppSettings>();
         let chosen = groups::chosen_color(host, app);
-        let key = hash(host);
+        let key = format!("{at}-{}", hash(host));
         let swatch = |i: usize, name: &'static str, ansi: u8| {
             let (h, on) = (host.to_string(), chosen == Some(HostColor::Ansi(ansi)));
             let fill = app.colors.ansi[usize::from(ansi) % 16];
@@ -211,7 +210,7 @@ impl SettingsWindow {
         let automatic = {
             let h = host.to_string();
             button_with(
-                ("host-color-auto", key),
+                SharedString::from(format!("host-color-auto-{key}")),
                 None,
                 "Automatic",
                 if chosen.is_none() { ButtonKind::Primary } else { ButtonKind::Normal },
@@ -221,19 +220,24 @@ impl SettingsWindow {
         };
         div()
             .flex()
+            .items_center()
+            .gap(px(8.))
+            .flex_wrap()
+            .children(HostColor::PALETTE.iter().enumerate().map(|(i, &(name, ansi))| swatch(i, name, ansi)))
+            .child(automatic)
+    }
+
+    /// Under a host's row while its look is edited: the icons, the theme's
+    /// colors, back to automatic, and the picker for any other color.
+    pub(super) fn host_color_editor(&self, ui: Ui, host: &str, cx: &Context<'_, Self>) -> AnyElement {
+        div()
+            .flex()
             .flex_col()
             .gap(px(12.))
             .px(px(16.))
             .pb(px(14.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .flex_wrap()
-                    .children(HostColor::PALETTE.iter().enumerate().map(|(i, &(name, ansi))| swatch(i, name, ansi)))
-                    .child(automatic),
-            )
+            .child(icon_choices(ui, "row", host))
+            .child(self.color_choices(ui, "row", host, cx))
             .child(self.hosts.picker.clone())
             .into_any_element()
     }
@@ -278,7 +282,7 @@ impl SettingsWindow {
             .min_h(px(60.))
             .px(px(16.))
             .py(px(10.))
-            .child(row_icon(ui, Icon::Server))
+            .child(row_icon(ui, crate::host_look::icon(&name, Icon::Server)))
             .child(row_text(ui, c.label.clone(), detail))
             .child(self.host_color_button(ui, &name, &c.label, cx))
             .child(choice)
@@ -397,7 +401,7 @@ impl SettingsWindow {
             .min_h(px(60.))
             .px(px(16.))
             .py(px(10.))
-            .child(row_icon(ui, Icon::Server))
+            .child(row_icon(ui, crate::host_look::icon(&e.host, Icon::Server)))
             .child(row_text(ui, e.label.clone(), detail.join(" · ")))
             .child(self.host_color_button(ui, &e.host, &e.label, cx))
             .child(self.plain_toggle(ui, e))
@@ -696,6 +700,37 @@ fn listed(entries: &[HostEntry], computer: impl Fn(&HostEntry) -> Option<Arc<Com
         if e.discovered { &mut found } else { &mut added }.push(row);
     }
     (added, found)
+}
+
+/// The icons a host can have, the chosen one filled in. Clicking that one
+/// again goes back to the usual icon. `at` tells the controls of several
+/// places apart.
+pub(super) fn icon_choices(ui: Ui, at: &str, host: &str) -> gpui::Div {
+    let chosen = crate::host_look::chosen_icon(host);
+    let key = hash(host);
+    let choice = |name: &'static str, label: &'static str| {
+        let on = chosen == Some(name);
+        let host = host.to_owned();
+        let id: gpui::ElementId = SharedString::from(format!("host-icon-{at}-{key}-{name}")).into();
+        let el = div()
+            .id(id.clone())
+            .role(gpui::Role::Button)
+            .aria_label(label)
+            .aria_selected(on)
+            .size(px(34.))
+            .rounded(px(radius::of(radius::CONTROL)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if on { ui.accent_soft } else { ui.control })
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .child(Icon::by_name(name).unwrap_or(Icon::Server).svg().size(px(17.)).text_color(if on { ui.accent_text } else { ui.text }))
+            .tooltip(tooltip(label))
+            .on_click(move |_, _, cx| crate::host_look::choose_icon(&host, (!on).then_some(name), cx));
+        focus::tab(el, &id, ui, Ring::Outer, Scroller::Page)
+    };
+    div().flex().flex_wrap().gap(px(6.)).children(goatty_net::look::ICONS.iter().map(|(name, label)| choice(name, label)))
 }
 
 fn row_icon(ui: Ui, icon: Icon) -> gpui::Div {

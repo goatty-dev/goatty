@@ -194,6 +194,10 @@ Taken from goatty `4413cec` (0.4.6-rc.2, protocol v20) on 2026-12-21.
 - [x] **Same · M4** Host names, colors, order
 - [x] **Adapted · M6** Hosts from `~/.ssh/config`: import a file
 - [ ] **New · M6** Pair by QR code
+- [ ] **Same · M6** Pair with several hosts by one code
+- [ ] **Same · M6** Next steps after pairing: icon, color, whether this phone may add devices, update. Pairing in both directions is left out: phones aren't hosts
+- [ ] **Same · M6** One icon and color per host in every goatty: `ServerMsg::HostLook` (v22)
+- [ ] **Same · M6** Add another device to several hosts, for hosts that allow it
 - [x] **Same · M6** Pair by six digits, confirmed on both screens
 - [x] **Same · M6** Pair by a short code in the same network
 - [x] **Adapted · M6** Make a host available on Tailscale and in its network, see and revoke paired devices
@@ -662,6 +666,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M7** `Plugin`, `Shell`
 - [x] **M7** `Shared`
 - [x] **M5** `SetStreamMode`, `SetStreamPolicy`, `InputV2`, `AttachResume`, `StateAck`, `EvictConnection`, `WatchSessions`
+- [ ] **M6** `WatchLook`
 - `SendInput`, `Shutdown` Used by the command line tool. Not used by the app
 - `RetiredSaveLayout`, `RetiredClaimLayout`, `RetiredListLayouts`, `RetiredClaimLayoutId`, `RetiredReleaseLayout` Retired. Never sent
 
@@ -675,6 +680,7 @@ What the app must send and understand. `goatty-client` already handles these, so
 - [x] **M3** `PathStat`
 - [x] **M7** `FileData`
 - [x] **M6** `Net`, `Platform`, `Installed`
+- [ ] **M6** `HostLook`
 - [x] **M7** `HostSettings`, `HostSettingsApplied`, `Generations`, `ShellsReloaded`
 - [x] **M7** `Plugin`, `Shell`
 - [x] **M7** `Shared`

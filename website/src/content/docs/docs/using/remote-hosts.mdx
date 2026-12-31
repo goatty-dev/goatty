@@ -55,6 +55,31 @@ Pair two computers (or your phone) without SSH keys or port forwarding.
 
 Once paired, connect from the host switcher (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd> / <kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>) or `goatty --net myserver` (alias `--tailnet`). A pairing code works once and expires after five minutes.
 
+### After pairing
+
+Right after pairing, while the other computer is reachable, goatty asks a few questions. Everything that gives access is **off** until you turn it on, and you can come back later with **Look and access** on [Settings → Network](goatty://settings/network):
+
+- **Icon and color:** pick them once. The host keeps them, so every goatty that knows it, on computers and phones, shows the same.
+- **Let it open this computer too:** pairs in both directions without a second code.
+- **Add other devices to it from here:** lets this computer hand out the host's pairing codes.
+- **Update:** offered if goatty is older on one side. Your sessions keep running.
+
+### Add a new phone or computer to several hosts
+
+You don't have to walk to every host for a new device:
+
+1. On a computer that may share them, open [Settings → Network](goatty://settings/network) and click **Add a device to several**.
+2. Choose the hosts. The list shows those that are online now and allow it, up to six at once.
+3. Scan the QR code with the new phone, or paste the code on the new computer under **Add a computer**.
+
+Each part of the code works once and for five minutes, like any other. A host only gives its codes to devices you allowed. You choose that right after pairing, later in the host's own [Settings → Network](goatty://settings/network) with **Let it add other devices**, or there in a terminal with `goattyd net access DEVICE --share on`.
+
+<Aside type="note">
+  Phones and computers you paired with an earlier version can't add devices until you allow them. A paired device can open a shell on your computer, so unpair any that is lost or stolen.
+</Aside>
+
+### Your computers
+
 **Your computers** on [Settings → Network](goatty://settings/network) shows paired devices and discovered computers in one list. Pairing is one-way — the device that pairs can open the other — so each row says which way it works (*You can open it from here*, *It can open this computer*, or *Paired both ways*), and one **Unpair** click removes both directions. Toggle **Discoverable on local network (LAN)** under **Sharing**, and find ports and discovery options under **Advanced** (`goatty net list` / `goattyd net status` on the command line).
 
 <Aside type="note" title="Tailscale permission">

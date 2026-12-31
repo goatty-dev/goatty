@@ -58,8 +58,10 @@ goatty enables Tailscale Serve on the remote host over the already-authenticated
 
 On the host: Settings → Network → **Show pairing code** (it turns sharing on; or `goattyd net pair`). On the other computer: pick it in **Ctrl+Shift+H** or **Settings → Network** (or enter its Tailscale name/IP with optional `:port`), compare the 6-digit code, and confirm on both. If the digits differ, cancel on either side: when the other device cancels (or its app dies), the host stops asking within a second and says so.
 
+What a paired device may do afterwards, pairing in both directions, codes for several hosts and the host's icon: [`pairing.md`](pairing.md).
+
 Settings → Network is written for someone who just wants two computers connected. An intro card explains pairing in two steps (on the computer to open: **Show pairing code**; on the one you're using: **Add a computer** and paste it) and becomes a Tailscale setup checklist while Tailscale isn't usable. **Your computers** is one list: pairing is one-way, so each computer says which way it works ("You can open it from here", "It can open this computer", "Paired both ways"), merging the hosts this computer paired with, the devices paired with it (by key) and the computers discovery found; one **Unpair** removes both directions on this computer. The sharing switch, the port and discovery are folded under **Advanced**. When the window shows a remote SSH host, **Open HOST without SSH** pairs it in one click.
-- Host CLI: `goattyd net status|enable [--port N]|disable|pair [--port N] [--no-wait] [--token-only|--qr]|authorize KEY [NAME]|devices|revoke KEY|leave`.
+- Host CLI: `goattyd net status|enable [--port N]|disable|pair [--port N] [--no-wait] [--token-only|--qr]|authorize KEY [NAME]|devices|access DEVICE --share on\|off|icon [NAME]|revoke KEY|leave`.
 - Client CLI: `goatty net list|pair <code|host[:port]|--ssh HOST>|forget HOST`, and `goatty --tailnet HOST`.
 
 ## How it works
@@ -119,6 +121,7 @@ Limits: 3 waiting requests and 10 attempts per window. A withdrawn request frees
 |---|---|
 | `$XDG_DATA_HOME/goatty/tailnet/device.key` | this install's key (0600) |
 | `…/tailnet/devices.json` | devices paired with this host |
+| `…/tailnet/look.json` | this host's icon and color, for every goatty ([`pairing.md`](pairing.md)) |
 | `…/tailnet/hosts.json` | hosts this computer paired with (MagicDNS name, address, port, key) |
 | `…/tailnet/state.json` | whether this host is available, and its port (state mirroring the Serve route, not a setting) |
 | `$XDG_RUNTIME_DIR/goatty/goattyd.gateway.sock` | the gateway socket (only while available; on Windows a loopback port, `local_port` in `state.json`) |

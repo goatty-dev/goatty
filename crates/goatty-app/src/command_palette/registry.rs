@@ -308,6 +308,19 @@ pub fn builtins() -> Vec<Command> {
             "remote",
             "connect",
         ]),
+        Command::handler("tailnet.share_many", "Network", "Add a device to several computers…", |_, cx| {
+            crate::settings_window::open_share_many(cx);
+        })
+        .keywords(&["pair", "phone", "qr", "code", "share", "forward", "hosts", "all", "multiple"]),
+        Command::handler("host.look", "Network", "Icon and access of this host…", |_, cx| crate::tailnet::ask_look(cx)).keywords(&[
+            "icon",
+            "color",
+            "pairing",
+            "permissions",
+            "both directions",
+            "share",
+            "next steps",
+        ]),
         Command::handler("tailnet.pair_current", "Tailnet", "Pair this SSH host over Tailscale", crate::tailnet::pair_current_ssh_host)
             .keywords(&["tailscale", "tailnet", "pair", "headless", "vps", "server", "ssh", "enable", "fast", "remote", "switch"]),
         Command::handler("tailnet.pair_ssh", "Tailnet", "Pair an SSH host over Tailscale…", crate::tailnet::ask_pair_ssh).keywords(&[

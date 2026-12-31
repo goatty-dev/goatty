@@ -28,6 +28,21 @@ pub(crate) fn find(s: &str, prefix: &str) -> Option<String> {
     (!payload.is_empty()).then(|| format!("{prefix}{payload}"))
 }
 
+/// Every code in pasted text, in order and without repeats.
+pub(crate) fn find_all(s: &str, prefix: &str) -> Vec<String> {
+    let starts: Vec<usize> = s.match_indices(prefix).map(|(i, _)| i).collect();
+    let mut out: Vec<String> = Vec::new();
+    for (n, &at) in starts.iter().enumerate() {
+        let end = starts.get(n + 1).copied().unwrap_or(s.len());
+        if let Some(code) = find(&s[at..end], prefix)
+            && !out.contains(&code)
+        {
+            out.push(code);
+        }
+    }
+    out
+}
+
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 pub(crate) fn b64url_encode(data: &[u8]) -> String {

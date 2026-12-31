@@ -131,6 +131,7 @@ pub fn run(
         crate::workspace::reopen::init(cx);
         crate::workspace::store::init(cx);
         crate::routes::init(cx);
+        crate::host_look::init(cx);
         links::init_active_writer(cx);
         let has_listener = match AppListener::bind(inbox.clone(), !own) {
             Ok(listener) => {

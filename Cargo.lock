@@ -2811,6 +2811,7 @@ dependencies = [
  "log",
  "parking_lot 0.13.0",
  "semver",
+ "serde_json",
  "tempfile",
  "windows-sys 0.101.0",
 ]

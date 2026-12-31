@@ -114,11 +114,8 @@ fun HostView.words(): String = when (val phase = phase) {
 /** Something is going on that ends by itself. */
 val HostView.busy get() = phase == Phase.Connecting || (phase is Phase.Reconnecting && !tailscaleOff) || phase is Phase.Installing
 
-fun HostView.icon() = when (os) {
-    "macos" -> R.drawable.ic_command
-    "linux" -> R.drawable.ic_linux
-    else -> R.drawable.ic_monitor
-}
+/** The one it has in every goatty. */
+fun HostView.icon() = hostIcon(icon)
 
 fun InstallStep.words() = when (this) {
     InstallStep.HOST_DOWNLOAD -> "The host downloads goattyd"

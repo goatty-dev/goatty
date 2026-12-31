@@ -291,6 +291,12 @@ pub const INDEX: &[Entry] = &[
     ),
     e(
         Page::Network,
+        "Connect your computers",
+        "Add a device to several computers",
+        "qr code pair phone multiple hosts at once share forward access rights permissions",
+    ),
+    e(
+        Page::Network,
         "Your computers",
         "Your computers",
         "connect open paired hosts discovered devices unpair revoke remove forget peers lan local network tailscale tailnet",

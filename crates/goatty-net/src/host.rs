@@ -30,11 +30,11 @@ use anyhow::{Context, Result, bail};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use crate::api::{NetStatus, Reply, Request, RouteStatus};
+use crate::api::{Access, Caller, NetStatus, Reply, Request, RouteStatus};
 use crate::crypto::SessionCipher;
 use crate::gateway::{Accepted, ClientStream, Gateway, HostInfo, PAIRING_WINDOW};
 use crate::lan::{self, Advertiser, LanAdvertisement};
-use crate::pairing::{Device, PairToken};
+use crate::pairing::{Device, KnownHost, KnownHosts, PairToken};
 use crate::tailscale::{Route, ServeError, Tailscale, Target};
 use crate::{DEFAULT_PORT, Paths};
 
@@ -247,6 +247,41 @@ struct Open {
     lan_gen_seq: u64,
     active_lan_gen: Option<u64>,
     streams: Vec<(u64, String, bool, AcceptedStream)>,
+}
+
+/// What a device says about itself, reduced to what an entry in `hosts.json`
+/// may be: a computer on the tailnet or the local network, under its own id.
+fn checked_introduction(h: KnownHost) -> Result<KnownHost> {
+    if !crate::identity::is_public_key(&h.key) {
+        bail!("invalid device public key");
+    }
+    let name: String = h.name.chars().filter(|c| !c.is_control()).take(64).collect();
+    let lan = match (&h.lan_addr, h.lan_port) {
+        (Some(a), Some(p)) if p > 0 && a.parse::<IpAddr>().is_ok_and(lan::is_private_lan_ip) => Some((a.clone(), p)),
+        (None, _) | (_, None) => None,
+        _ => bail!("not an address in a local network"),
+    };
+    let dns = h.dns.trim_end_matches('.').to_ascii_lowercase();
+    let is_name =
+        !dns.is_empty() && dns.len() <= 253 && dns.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'));
+    let tailnet = !dns.starts_with("lan:") && h.port > 0 && is_name && (h.addr.is_empty() || h.addr.parse::<IpAddr>().is_ok());
+    if !tailnet && lan.is_none() {
+        bail!("no address to reach that computer at");
+    }
+    let (lan_addr, lan_port) = lan.unzip();
+    Ok(KnownHost {
+        dns: if tailnet { dns } else { crate::pairing::lan_host_id(&h.key) },
+        name: if name.is_empty() { "goatty".into() } else { name },
+        addr: if tailnet { h.addr } else { String::new() },
+        addr6: if tailnet && h.addr6.parse::<IpAddr>().is_ok() { h.addr6 } else { String::new() },
+        port: if tailnet { h.port } else { 0 },
+        key: h.key,
+        paired_unix: crate::now_unix(),
+        lan_addr,
+        lan_port,
+        encrypted: true,
+        aliases: Vec::new(),
+    })
 }
 
 pub struct Host {
@@ -466,7 +501,30 @@ impl Host {
         self.reconcile_lan(&state);
     }
 
+    /// Answer a request of this host's user.
     pub fn request(self: &Arc<Self>, req: Request) -> Reply {
+        self.request_from(Caller::User, req)
+    }
+
+    /// Answer a request of `caller`, within what it may do (docs/pairing.md).
+    pub fn request_from(self: &Arc<Self>, caller: Caller<'_>, req: Request) -> Reply {
+        let access = self.access(caller);
+        // The name of the device that lets others in.
+        let sharer = match caller {
+            Caller::User => None,
+            Caller::Device(key) => {
+                let name = self.gateway.devices().ok().and_then(|d| d.into_iter().find(|d| d.key == key).map(|d| d.name));
+                Some(name.unwrap_or_else(|| "a device".into()))
+            }
+        };
+        let lets_in =
+            matches!(req, Request::OpenPairing { .. } | Request::ClosePairing | Request::Decide { .. } | Request::AuthorizeDevice { .. });
+        if lets_in && !access.share {
+            let me = &self.info.name;
+            return Reply::Error {
+                message: format!("this device may not add others to {me}: allow it on {me}, in goatty's settings under Network"),
+            };
+        }
         let done = match req {
             Request::Status => Ok(()),
             Request::Enable { port } => self.enable(port),
@@ -477,7 +535,7 @@ impl Host {
                 let state = self.state();
                 if state.available || state.lan {
                     let d = secs.map(Duration::from_secs).unwrap_or(PAIRING_WINDOW).min(MAX_PAIRING);
-                    self.gateway.open_pairing(d);
+                    self.gateway.open_pairing_for(d, sharer);
                     self.refresh_lan_ad();
                     Ok(())
                 } else {
@@ -494,7 +552,7 @@ impl Host {
                 self.refresh_lan_ad();
                 r
             }
-            Request::AuthorizeDevice { key, name } => self.gateway.authorize_device(&key, &name).map(|_| ()),
+            Request::AuthorizeDevice { key, name } => self.gateway.authorize_device(&key, &name, sharer).map(|_| ()),
             Request::Revoke { key } => self.gateway.revoke(&key).and_then(|gone| {
                 if gone.is_empty() {
                     bail!("no paired device has a key starting with {key}");
@@ -510,11 +568,76 @@ impl Host {
                 self.close_unpaired();
                 forgotten.and(disabled_lan).and(disabled_ts)
             }
+            Request::SetAccess { key, share } => match caller {
+                Caller::User => self.gateway.set_share(&key, share),
+                Caller::Device(me) if me != key => {
+                    Err(anyhow::anyhow!("only {} itself can change what other devices may do", self.info.name))
+                }
+                Caller::Device(_) if share && !access.share && !access.setup => {
+                    let me = &self.info.name;
+                    Err(anyhow::anyhow!("allow it on {me}, in goatty's settings under Network"))
+                }
+                Caller::Device(_) => self.gateway.set_share(&key, share),
+            },
+            Request::Introduce { host } => match caller {
+                Caller::Device(me) if me != host.key => Err(anyhow::anyhow!("a device can only add itself")),
+                _ => self.introduce(*host),
+            },
+            Request::SetLook { look } => match crate::look::set_own(&self.paths, look) {
+                Ok((look, _)) => return Reply::Look(crate::look::LookMsg { key: self.gateway.public_key(), look }),
+                Err(e) => Err(e),
+            },
         };
         match done {
-            Ok(()) => Reply::Status(Box::new(self.status())),
+            Ok(()) => Reply::Status(Box::new(self.status_for(caller))),
             Err(e) => Reply::Error { message: format!("{e:#}") },
         }
+    }
+
+    fn access(&self, caller: Caller<'_>) -> Access {
+        match caller {
+            Caller::User => Access { device: None, share: true, setup: true },
+            Caller::Device(key) => {
+                let device = self.gateway.devices().ok().and_then(|d| d.into_iter().find(|d| d.key == key));
+                Access {
+                    device: Some(key.into()),
+                    share: device.as_ref().is_some_and(|d| d.share),
+                    setup: device.is_some_and(|d| d.in_setup(crate::now_unix())),
+                }
+            }
+        }
+    }
+
+    /// [`Self::status`] as `caller` may see it: pairing codes, and the six
+    /// digits of waiting requests, only if it may let others in.
+    pub fn status_for(&self, caller: Caller<'_>) -> NetStatus {
+        let access = self.access(caller);
+        let mut status = self.status();
+        if !access.share {
+            status.pairing = None;
+        }
+        status.access = Some(access);
+        status
+    }
+
+    /// Add a computer to those this host can open.
+    fn introduce(&self, host: KnownHost) -> Result<()> {
+        static WRITING: Mutex<()> = Mutex::new(());
+        let host = checked_introduction(host)?;
+        if host.key == self.gateway.public_key() {
+            bail!("that's this host itself");
+        }
+        let _writing = WRITING.lock();
+        let mut known = KnownHosts::load(&self.paths.hosts())?;
+        let taken = |h: &KnownHost| {
+            h.key != host.key && (h.dns.eq_ignore_ascii_case(&host.dns) || h.aliases.iter().any(|a| a.eq_ignore_ascii_case(&host.dns)))
+        };
+        if known.hosts.iter().any(taken) {
+            bail!("{} already knows another computer as {}: unpair that one there first", self.info.name, host.dns);
+        }
+        log::info!("net: {} can be opened from here now", host.name);
+        known.add(host);
+        known.save(&self.paths.hosts())
     }
 
     /// The current status across Tailscale and LAN. Reads Tailscale's status (no changes).
@@ -594,6 +717,7 @@ impl Host {
             lan_listening,
             lan_addrs,
             lan_error,
+            access: None,
         }
     }
 
@@ -1598,8 +1722,8 @@ mod revoke_tests {
         h.listen().unwrap();
 
         let (phone, laptop) = (Identity::generate().unwrap(), Identity::generate().unwrap());
-        h.gateway.authorize_device(&phone.public(), "phone").unwrap();
-        h.gateway.authorize_device(&laptop.public(), "laptop").unwrap();
+        h.gateway.authorize_device(&phone.public(), "phone", None).unwrap();
+        h.gateway.authorize_device(&laptop.public(), "laptop", None).unwrap();
         let (p1, p2, l) = (login(&h, &phone).unwrap(), login(&h, &phone).unwrap(), login(&h, &laptop).unwrap());
         assert!(echoes(&p1) && echoes(&p2) && echoes(&l));
 
@@ -1626,7 +1750,7 @@ mod revoke_tests {
         let h = Arc::new(Host::new(ts, Paths::new(dir.path().join("tailnet")), dir.path().join("gateway.sock"), info).unwrap());
         h.listen().unwrap();
         // Its handshake went through, then it was revoked, then it registers.
-        let gone = Device { key: Identity::generate().unwrap().public(), name: "phone".into(), paired_unix: 0 };
+        let gone = Device::new(&Identity::generate().unwrap().public(), "phone");
         let theirs = connect(&h);
         #[cfg(unix)]
         let accepted = AcceptedStream::Unix(theirs.try_clone().unwrap());
@@ -1634,5 +1758,111 @@ mod revoke_tests {
         let accepted = AcceptedStream::Tcp(theirs.try_clone().unwrap());
         let _open = h.register(&accepted, &gone, None).unwrap();
         assert!(closed(&theirs));
+    }
+}
+
+#[cfg(test)]
+mod access_tests {
+    use super::*;
+    use crate::identity::Identity;
+
+    fn host(root: &Path) -> Arc<Host> {
+        let info = HostInfo { name: "desk".into(), goatty: "0".into(), protocol: (1, 1) };
+        let ts = Tailscale::with_program(root.join("no-tailscale"));
+        let h = Host::new(ts, Paths::new(root.join("tailnet")), root.join("g.sock"), info).unwrap();
+        // Pairing needs one of the two; the listener isn't what's tested.
+        h.save_state(HostState { lan: true, ..HostState::default() }).unwrap();
+        Arc::new(h)
+    }
+
+    fn known(key: &str, dns: &str) -> KnownHost {
+        KnownHost {
+            dns: dns.into(),
+            name: "laptop".into(),
+            addr: "100.64.0.7".into(),
+            addr6: String::new(),
+            port: 7422,
+            key: key.into(),
+            paired_unix: 0,
+            lan_addr: Some("192.168.1.9".into()),
+            lan_port: Some(7422),
+            encrypted: true,
+            aliases: vec!["other.ts.net".into()],
+        }
+    }
+
+    fn status(r: Reply) -> NetStatus {
+        r.into_result().unwrap()
+    }
+
+    #[test]
+    fn only_a_device_that_may_share_lets_others_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = host(dir.path());
+        let (phone, tablet) = (Identity::generate().unwrap().public(), Identity::generate().unwrap().public());
+        h.gateway.authorize_device(&phone, "phone", None).unwrap();
+        h.gateway.authorize_device(&tablet, "tablet", Some("phone".into())).unwrap();
+        let as_phone = Caller::Device(&phone);
+
+        // The host's user opened pairing: the phone doesn't see the code.
+        assert!(status(h.request(Request::OpenPairing { secs: None })).pairing.is_some());
+        let seen = status(h.request_from(as_phone, Request::Status));
+        assert!(seen.pairing.is_none() && !seen.may_share() && seen.access.unwrap().setup);
+        for req in [
+            Request::OpenPairing { secs: None },
+            Request::ClosePairing,
+            Request::Decide { id: 1, accept: true },
+            Request::AuthorizeDevice { key: Identity::generate().unwrap().public(), name: "x".into() },
+        ] {
+            assert!(h.request_from(as_phone, req).into_result().unwrap_err().to_string().contains("allow it on desk"));
+        }
+
+        // It can't choose for others, and one let in by a device can't choose at all.
+        assert!(h.request_from(as_phone, Request::SetAccess { key: tablet.clone(), share: true }).into_result().is_err());
+        let own = Request::SetAccess { key: tablet.clone(), share: true };
+        assert!(h.request_from(Caller::Device(&tablet), own.clone()).into_result().is_err());
+        // The host's user can.
+        assert!(status(h.request(own)).devices.iter().all(|d| d.share == (d.name == "tablet")));
+
+        // Right after pairing the phone may choose for itself.
+        let own = |share| Request::SetAccess { key: phone.clone(), share };
+        assert!(status(h.request_from(as_phone, own(true))).may_share());
+        assert!(status(h.request_from(as_phone, Request::OpenPairing { secs: None })).pairing.is_some());
+        // Who pairs now was let in by the phone.
+        let new = Request::AuthorizeDevice { key: Identity::generate().unwrap().public(), name: "x".into() };
+        let devices = status(h.request_from(as_phone, new)).devices;
+        assert_eq!(devices.iter().find(|d| d.name == "x").unwrap().shared_by.as_deref(), Some("phone"));
+
+        // Later it can only give the right up.
+        let path = h.paths.devices();
+        let mut d = crate::pairing::Devices::load(&path).unwrap();
+        d.devices.iter_mut().for_each(|d| d.paired_unix -= crate::pairing::SETUP_WINDOW_SECS);
+        d.save(&path).unwrap();
+        assert!(!status(h.request_from(as_phone, own(false))).may_share());
+        assert!(h.request_from(as_phone, own(true)).into_result().is_err());
+        // A device that isn't paired any more may do nothing of it.
+        h.gateway.revoke(&phone).unwrap();
+        assert!(!h.access(as_phone).share);
+    }
+
+    #[test]
+    fn a_device_adds_only_itself_and_never_takes_a_known_computers_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let h = host(dir.path());
+        let (me, other) = (Identity::generate().unwrap().public(), Identity::generate().unwrap().public());
+        let introduce = |key: &str, dns: &str| Request::Introduce { host: Box::new(known(key, dns)) };
+        assert!(h.request_from(Caller::Device(&me), introduce(&other, "laptop.ts.net")).into_result().is_err());
+        status(h.request_from(Caller::Device(&me), introduce(&me, "Laptop.ts.net.")));
+        let list = || KnownHosts::load(&h.paths.hosts()).unwrap().hosts;
+        assert_eq!((list()[0].dns.as_str(), list()[0].key == me, list()[0].aliases.len()), ("laptop.ts.net", true, 0));
+        assert!(h.request_from(Caller::Device(&other), introduce(&other, "laptop.ts.net")).into_result().is_err());
+        assert!(h.request(introduce(&h.gateway.public_key(), "desk.ts.net")).into_result().is_err());
+        assert_eq!(list().len(), 1);
+
+        // Another name for an id, or a public address, isn't taken.
+        let lan = checked_introduction(KnownHost { dns: "lan:0000".into(), ..known(&other, "") }).unwrap();
+        assert_eq!((lan.dns, lan.port, lan.addr.as_str()), (crate::pairing::lan_host_id(&other), 0, ""));
+        assert!(checked_introduction(KnownHost { lan_addr: Some("8.8.8.8".into()), ..known(&other, "x.ts.net") }).is_err());
+        assert!(checked_introduction(KnownHost { lan_addr: None, port: 0, ..known(&other, "x.ts.net") }).is_err());
     }
 }
