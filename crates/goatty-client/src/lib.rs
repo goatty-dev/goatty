@@ -35,6 +35,7 @@ pub mod local;
 pub mod remote;
 pub mod service;
 pub mod ssh_config;
+pub mod ssh_keys;
 pub mod tailnet;
 pub mod transport;
 pub mod wsl;

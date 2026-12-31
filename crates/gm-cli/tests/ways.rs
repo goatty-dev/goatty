@@ -399,6 +399,34 @@ fn in_the_same_network_with_a_short_code() {
 }
 
 #[test]
+#[ignore = "needs testhost/run.sh up"]
+fn an_imported_host_is_recognized_by_its_ssh_host_key() {
+    let _alone = RESTARTS.lock();
+    let ssh = phone(|_| {});
+    ssh.connected();
+    let Some((advert, code)) = open_nearby(&ssh) else { return };
+
+    let mut p = phone(|_| {});
+    p.app.forget_host(p.host.clone()).unwrap();
+    // Names that lead nowhere: only the key can tell.
+    let known = ssh.app.export_known_hosts().unwrap();
+    let key = known.lines().next().unwrap().split_once(' ').unwrap().1;
+    let other = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+    p.app.import_known_hosts(format!("vps.invalid {key}\nother.invalid {other}\n")).unwrap();
+    let save = |address: &str, user: &str| p.app.save_host(Host::new(address, 22, user), None).unwrap();
+    let vps = save("vps.invalid", "dev");
+    let others = [save("vps.invalid", "second"), save("other.invalid", "dev"), save("unknown.invalid", "dev")];
+    p.host = p.app.pair_nearby(advert.address.clone(), advert.port, advert.key.clone(), code).unwrap();
+    p.settle();
+    let computer = |id: &str| p.app.hosts().into_iter().find(|h| h.host.id == id).unwrap().computer;
+    p.os.wait_for(Duration::from_secs(15), || (computer(&vps) == computer(&p.host)).then_some(())).expect("recognized");
+    let shown = p.app.hosts().into_iter().filter(|h| h.front).count();
+    assert_eq!(shown, 4, "the paired one and the three others");
+    assert!(others.iter().all(|o| computer(o) == *o));
+    ssh.app.set_near(ssh.host.clone(), false).unwrap();
+}
+
+#[test]
 #[ignore = "needs testhost/run.sh up, in a tailnet"]
 fn nearby_when_tailscale_is_off() {
     let _alone = RESTARTS.lock();

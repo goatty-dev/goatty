@@ -32,7 +32,7 @@ use goatty_net::tailscale::{State, is_tailnet_ip};
 use parking_lot::Mutex;
 
 use crate::conn::FailureKind;
-use crate::hosts::{Address, Host, TailnetPeer, Way};
+use crate::hosts::{Address, Host, SSH_PORT, TailnetPeer, Way};
 use crate::network::Network;
 use crate::platform::Platform;
 use crate::{App, CoreError, Ctx};
@@ -276,6 +276,16 @@ impl TailnetDialer for Dialer {
         *self.reached.lock() = r.is_ok().then(Instant::now);
         Ok(r?)
     }
+}
+
+/// A connection to the SSH server of a paired computer, the way goattyd there
+/// is reached. Blocks.
+pub(crate) fn dial_ssh(ctx: &Ctx, peer: &TailnetPeer) -> Option<TcpStream> {
+    let dialer = Dialer::new(ctx);
+    let tailnet = DialTarget { dns: peer.dns.clone(), addr: peer.address.clone(), addr6: peer.address6.clone(), port: SSH_PORT };
+    let lan = DialTarget { dns: String::new(), addr: peer.lan.clone(), addr6: String::new(), port: SSH_PORT };
+    let ways = [(peer.on_tailnet() && !peer.dns.starts_with("lan:"), tailnet), (peer.on_lan(), lan)];
+    ways.into_iter().filter(|(there, _)| *there).find_map(|(_, to)| dialer.dial(&to, NEAR).ok())
 }
 
 /// In a network nearby everything answers at once.

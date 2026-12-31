@@ -195,17 +195,23 @@ const QUICK_CONNECT_TIMEOUT: u32 = 5;
 /// on `PATH`, the one Windows ships (`%SystemRoot%\System32\OpenSSH\ssh.exe`,
 /// Windows 10 1809 and later) if it's there.
 pub fn ssh_program() -> String {
+    ssh_tool("ssh")
+}
+
+/// [`ssh_program`] for another of OpenSSH's programs (`ssh-keyscan`).
+pub(crate) fn ssh_tool(name: &str) -> String {
     #[cfg(windows)]
     {
-        let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("ssh.exe").is_file()));
+        let exe = format!("{name}.exe");
+        let on_path = std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(&exe).is_file()));
         if !on_path && let Some(root) = std::env::var_os("SystemRoot").filter(|r| !r.is_empty()) {
-            let bundled = PathBuf::from(root).join(r"System32\OpenSSH\ssh.exe");
+            let bundled = PathBuf::from(root).join(r"System32\OpenSSH").join(&exe);
             if bundled.is_file() {
                 return bundled.to_string_lossy().into_owned();
             }
         }
     }
-    "ssh".into()
+    name.into()
 }
 
 impl SshTarget {

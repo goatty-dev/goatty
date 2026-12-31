@@ -966,51 +966,61 @@ mod imp {
 
         pub fn accept(&self) -> io::Result<LocalStream> {
             let mut slot = self.pending.lock();
-            let server = match slot.take() {
-                Some(h) => h,
-                None => create_pipe_instance(&self.wide_name, false)?,
-            };
-
-            let io_event = create_manual_event()?;
-            // SAFETY: `OVERLAPPED` is plain C data; zeroed with `hEvent` set.
-            let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
-            ov.hEvent = io_event.raw();
-            // SAFETY: `server.raw()` is a valid pipe handle and `ov` stays alive until wait finishes.
-            let ok = unsafe { ConnectNamedPipe(server.raw(), &raw mut ov) };
-            if ok == 0 {
-                let err = last_error();
-                if err == ERROR_IO_PENDING {
-                    // SAFETY: wait for the pending connect event.
-                    let wait = unsafe { WaitForSingleObject(io_event.raw(), INFINITE) };
-                    if wait != WAIT_OBJECT_0 {
-                        // SAFETY: cancel before dropping `ov`.
-                        unsafe {
-                            CancelIoEx(server.raw(), &raw const ov);
-                            let mut dummy = 0u32;
-                            GetOverlappedResult(server.raw(), &raw const ov, &raw mut dummy, TRUE);
-                        }
-                        return Err(io::Error::last_os_error());
-                    }
-                    let mut dummy = 0u32;
-                    // SAFETY: connect event signaled; retrieve result.
-                    if unsafe { GetOverlappedResult(server.raw(), &raw const ov, &raw mut dummy, FALSE) } == 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                } else if err != ERROR_PIPE_CONNECTED {
-                    return Err(io::Error::from_raw_os_error(err as i32));
+            loop {
+                let server = match slot.take() {
+                    Some(h) => h,
+                    None => create_pipe_instance(&self.wide_name, false)?,
+                };
+                let connected = wait_for_client(&server);
+                // Create the next listening pipe instance while this one is
+                // still open, also when this client failed: without any, others
+                // would be told that nobody listens here.
+                match create_pipe_instance(&self.wide_name, false) {
+                    Ok(next) => *slot = Some(next),
+                    Err(e) => log::warn!("failed to pre-create next named pipe instance: {e}"),
+                }
+                match connected {
+                    Ok(()) => return PipeInner::new(server).map(LocalStream),
+                    // It connected and left before we looked.
+                    Err(e) if e.raw_os_error() == Some(ERROR_NO_DATA as i32) => {}
+                    Err(e) => return Err(e),
                 }
             }
-
-            // Immediately create the next listening pipe instance so connecting
-            // clients never observe a gap with zero available instances.
-            match create_pipe_instance(&self.wide_name, false) {
-                Ok(next) => *slot = Some(next),
-                Err(e) => log::warn!("failed to pre-create next named pipe instance: {e}"),
-            }
-            drop(slot);
-
-            PipeInner::new(server).map(LocalStream)
         }
+    }
+
+    /// Block until a client connects to the pipe instance `server`.
+    fn wait_for_client(server: &OwnedHandle) -> io::Result<()> {
+        let io_event = create_manual_event()?;
+        // SAFETY: `OVERLAPPED` is plain C data; zeroed with `hEvent` set.
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = io_event.raw();
+        // SAFETY: `server.raw()` is a valid pipe handle and `ov` stays alive until wait finishes.
+        let ok = unsafe { ConnectNamedPipe(server.raw(), &raw mut ov) };
+        if ok == 0 {
+            let err = last_error();
+            if err == ERROR_IO_PENDING {
+                // SAFETY: wait for the pending connect event.
+                let wait = unsafe { WaitForSingleObject(io_event.raw(), INFINITE) };
+                if wait != WAIT_OBJECT_0 {
+                    // SAFETY: cancel before dropping `ov`.
+                    unsafe {
+                        CancelIoEx(server.raw(), &raw const ov);
+                        let mut dummy = 0u32;
+                        GetOverlappedResult(server.raw(), &raw const ov, &raw mut dummy, TRUE);
+                    }
+                    return Err(io::Error::last_os_error());
+                }
+                let mut dummy = 0u32;
+                // SAFETY: connect event signaled; retrieve result.
+                if unsafe { GetOverlappedResult(server.raw(), &raw const ov, &raw mut dummy, FALSE) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            } else if err != ERROR_PIPE_CONNECTED {
+                return Err(io::Error::from_raw_os_error(err as i32));
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -1111,6 +1121,28 @@ mod tests {
             client.write_all(&[0]).unwrap();
         }
         server.join().unwrap();
+    }
+
+    /// `accept` used to fail then, and the name was gone until the next call.
+    #[cfg(windows)]
+    #[test]
+    fn a_client_that_left_before_accept_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("left.sock");
+        let listener = LocalListener::bind(&path).unwrap();
+        for _ in 0..20 {
+            drop(LocalStream::connect(&path).unwrap());
+            let path = path.clone();
+            let client = std::thread::spawn(move || {
+                let mut c = LocalStream::connect(&path).unwrap();
+                c.write_all(b"x").unwrap();
+                c
+            });
+            let mut got = [0u8; 1];
+            listener.accept().unwrap().read_exact(&mut got).unwrap();
+            assert_eq!(&got, b"x");
+            drop(client.join().unwrap());
+        }
     }
 
     #[test]

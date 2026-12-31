@@ -12,10 +12,14 @@
 //! pairing pins), and goatty remembers which key each SSH host led to
 //! (`goatty_config::host_ids`). Until it has connected to a host, its address
 //! decides: two hosts with the same address, port and user, or an address
-//! of a computer that LAN or Tailscale discovery knows. A learned key always
-//! wins over an address. Another user on the same computer has another
+//! of a computer that LAN or Tailscale discovery knows, or one whose SSH
+//! server has the same host key as a paired computer's ([`recognize`]: a
+//! server's public address says nothing about its tailnet one). A learned key
+//! always wins over an address. Another user on the same computer has another
 //! goattyd and stays a host of its own, and so do hosts set to plain SSH
-//! and hosts behind a `ProxyJump` until their key is known.
+//! and hosts behind a `ProxyJump` until their key is known. Whose goattyd a
+//! paired one is shows on the first connection; until then the only account
+//! the SSH hosts use there is taken for it ([`Route::assumed`]).
 //!
 //! **Which one first.** The route picked for that computer
 //! (`ssh.first_routes`), then the kind the user prefers
@@ -29,12 +33,13 @@
 //! them up off the UI thread; [`rebuild`] renews it when the hosts, the
 //! settings or the learned keys change.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use goatty_client::ssh_config::{self, ConfigHost};
+use goatty_client::ssh_keys;
 use goatty_client::tailnet::Discovery;
 use goatty_client::{Connection, Endpoint, RemoteProblem};
 use goatty_config::host_ids::{self, HostIds, SshId};
@@ -64,6 +69,9 @@ pub struct Route {
     pub kind: Kind,
     /// Earlier ids of a paired host, still found in saved windows.
     aliases: Vec<String>,
+    /// An SSH host whose account isn't known to be the paired goattyd's yet:
+    /// asked for by itself, it's connected to as it is ([`plan`]).
+    assumed: bool,
 }
 
 impl Route {
@@ -148,13 +156,23 @@ struct State {
     book: Option<Arc<Book>>,
     /// `None` until read.
     ids: Option<HostIds>,
+    /// What [`recognize`] compared last.
+    recognized: Option<Compared>,
+}
+
+/// SSH addresses to recognize, and the paired computers that are up: their
+/// goattyd's host key and an address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Compared {
+    addresses: BTreeSet<String>,
+    computers: BTreeMap<String, String>,
 }
 
 /// Held while `host-ids.json` is written, so the last state wins without the
 /// UI thread waiting for the disk on [`STATE`].
 static SAVING: Mutex<()> = Mutex::new(());
 
-static STATE: Mutex<State> = Mutex::new(State { book: None, ids: None });
+static STATE: Mutex<State> = Mutex::new(State { book: None, ids: None, recognized: None });
 
 // ---- grouping (pure) ----------------------------------------------------------
 
@@ -274,6 +292,10 @@ impl Machines {
         m.short.extend(shorts);
     }
 
+    fn with_key(&self, key: &str) -> Option<usize> {
+        self.0.iter().position(|m| m.key.as_deref() == Some(key))
+    }
+
     /// The one computer `host` means; `None` when it could be several.
     fn find(&self, host: &str) -> Option<usize> {
         let bare = LAN_DOMAINS.iter().find_map(|d| host.strip_suffix(d)).unwrap_or(host);
@@ -329,6 +351,7 @@ fn build(input: &Input<'_>) -> Book {
         host: String,
         name: Option<String>,
         addr: Address,
+        machine: Option<usize>,
         at: Option<Identity>,
         learned: Option<String>,
     }
@@ -337,7 +360,9 @@ fn build(input: &Input<'_>) -> Book {
         .filter(|e| !e.plain)
         .map(|e| {
             let addr = Address::of(&e.host, input.config);
-            let place = machines.find(&addr.host).map_or_else(|| addr.host.clone(), |i| format!("#{i}"));
+            let by_ssh_key = || input.ids.addresses.get(&addr.host).filter(|_| addr.port == 22).and_then(|k| machines.with_key(k));
+            let machine = machines.find(&addr.host).or_else(by_ssh_key);
+            let place = machine.map_or_else(|| addr.host.clone(), |i| format!("#{i}"));
             let user = addr.user.clone().or_else(|| input.me.clone());
             SshRoute {
                 at: (!addr.proxied).then_some(Identity::At { place, user, port: addr.port }),
@@ -345,6 +370,7 @@ fn build(input: &Input<'_>) -> Book {
                 name: (e.label != e.host).then_some(e.label),
                 host: e.host,
                 addr,
+                machine,
             }
         })
         .collect();
@@ -355,27 +381,36 @@ fn build(input: &Input<'_>) -> Book {
             keys_at.entry(at).and_modify(|k| *k = k.filter(|k| *k == key)).or_insert(Some(key));
         }
     }
-    let identify = |r: &SshRoute| -> Option<Identity> {
+    // Whether `user` is the only one the SSH hosts log in as on computer `m`.
+    // Root is mostly a second account, next to the one goattyd runs as.
+    let only_user = |m: usize, user: &Option<String>| {
+        let mut there = routes.iter().filter(|r| r.machine == Some(m)).filter_map(|r| r.at.as_ref());
+        user.as_deref().is_some_and(|u| u != "root") && there.all(|at| matches!(at, Identity::At { user: u, port: 22, .. } if u == user))
+    };
+    // With whether the account is only assumed to be the goattyd's.
+    let identify = |r: &SshRoute| -> Option<(Identity, bool)> {
+        let known_as = |id| Some((id, false));
         if let Some(k) = &r.learned {
-            return Some(Identity::Key(k.clone()));
+            return known_as(Identity::Key(k.clone()));
         }
         let at = r.at.as_ref()?;
         if let Some(k) = keys_at.get(at) {
-            return k.map(|k| Identity::Key(k.to_owned()));
+            return k.and_then(|k| known_as(Identity::Key(k.to_owned())));
         }
         // The address of a paired computer: its goattyd, if it's the same user's.
         let Identity::At { user, port, .. } = at else { return None };
-        let key = machines.find(&r.addr.host).and_then(|i| machines.0[i].key.as_deref()).filter(|k| known.iter().any(|h| h.key == *k));
+        let key = r.machine.and_then(|i| machines.0[i].key.as_deref()).filter(|k| known.iter().any(|h| h.key == *k));
         if let Some(key) = key.filter(|_| *port == 22) {
-            let same_user = match input.ids.users.get(key) {
-                Some(theirs) => user.as_ref() == Some(theirs),
-                None => user == &input.me,
+            let (same_user, assumed) = match input.ids.users.get(key) {
+                Some(theirs) => (user.as_ref() == Some(theirs), false),
+                None if user == &input.me => (true, false),
+                None => (r.machine.is_some_and(|m| only_user(m, user)), true),
             };
             if same_user {
-                return Some(Identity::Key(key.to_owned()));
+                return Some((Identity::Key(key.to_owned()), assumed));
             }
         }
-        Some(at.clone())
+        known_as(at.clone())
     };
 
     let mut found: Vec<(Identity, Option<String>, Vec<Route>)> = known
@@ -383,12 +418,12 @@ fn build(input: &Input<'_>) -> Book {
         .map(|h| {
             let host = HostRef::Tailnet { dns: h.dns.clone(), name: h.name.clone() };
             let aliases = h.aliases.iter().map(|a| format!("tailnet:{a}")).collect();
-            (Identity::Key(h.key.clone()), None, vec![Route { host, kind: Kind::Paired, aliases }])
+            (Identity::Key(h.key.clone()), None, vec![Route { host, kind: Kind::Paired, aliases, assumed: false }])
         })
         .collect();
     for r in &routes {
-        let Some(id) = identify(r) else { continue };
-        let route = Route { host: HostRef::Ssh(r.host.clone()), kind: r.addr.kind(), aliases: Vec::new() };
+        let Some((id, assumed)) = identify(r) else { continue };
+        let route = Route { host: HostRef::Ssh(r.host.clone()), kind: r.addr.kind(), aliases: Vec::new(), assumed };
         match found.iter_mut().find(|(i, _, _)| *i == id) {
             Some((_, name, list)) => {
                 *name = name.take().or_else(|| r.name.clone());
@@ -505,14 +540,15 @@ pub fn other_names(name: &str) -> Vec<String> {
 }
 
 /// What to connect to `endpoint` with: its computer's name and routes.
-/// Reads the computers first if needed.
+/// Reads the computers first if needed. A host whose account is only assumed
+/// to be the paired goattyd's is connected to as asked, which tells.
 pub fn plan(endpoint: Endpoint) -> (Endpoint, Vec<Endpoint>) {
     if matches!(endpoint, Endpoint::Ssh(_) | Endpoint::Tailnet(_)) {
         load();
     }
     match of(&endpoint) {
-        Some(c) => (c.lead().host.endpoint(), c.endpoints()),
-        None => (endpoint, Vec::new()),
+        Some(c) if !c.route(&endpoint).is_some_and(|r| r.assumed) => (c.lead().host.endpoint(), c.endpoints()),
+        _ => (endpoint, Vec::new()),
     }
 }
 
@@ -538,6 +574,124 @@ pub fn init(cx: &mut App) {
     .detach();
     cx.observe_global::<HostList>(rebuild).detach();
     cx.observe_global::<TailnetList>(rebuild).detach();
+    cx.observe_global::<HostList>(recognize).detach();
+    cx.observe_global::<TailnetList>(recognize).detach();
+}
+
+/// The SSH addresses no computer is known to have, and the paired computers
+/// that are up, whose SSH servers could be the ones there.
+fn to_compare(ssh: &ClientSettings, config: &[ConfigHost], known: &[KnownHost], discovery: &Discovery) -> Compared {
+    let paired: Vec<&KnownHost> = known.iter().collect();
+    let machines = Machines::new(&paired, Some(discovery));
+    let addresses = hosts::entries(ssh, config)
+        .into_iter()
+        .filter(|e| !e.plain)
+        .map(|e| Address::of(&e.host, config))
+        .filter(|a| a.port == 22 && !a.proxied && machines.find(&a.host).is_none())
+        .map(|a| a.host)
+        .collect();
+    // Without a TUN device, plain sockets don't reach tailnet addresses.
+    let tun = discovery.tailscale.running().is_some_and(|s| s.tun);
+    let up = discovery.devices.iter().filter(|f| !f.key_changed && known.iter().any(|h| h.key == f.device.key));
+    let computers = up.filter_map(|f| {
+        let d = &f.device;
+        let tailnet = d.tailscale.as_ref().filter(|_| tun).and_then(|t| t.node.addr());
+        let addr = tailnet.or_else(|| d.lan.as_ref().map(|l| l.addr.as_str()))?;
+        Some((d.key.clone(), addr.to_owned()))
+    });
+    Compared { addresses, computers: computers.collect() }
+}
+
+/// Which goattyd's computer each address is, by the SSH host keys
+/// `known_hosts` has for the address and the ones the computers show. `None`:
+/// certainly none of those that showed any, or it could be several.
+fn match_ssh_keys(
+    addresses: &BTreeMap<String, Vec<String>>,
+    computers: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, Option<String>> {
+    let one = |keys: &[String]| {
+        let mut hit = computers.iter().filter(|(_, shown)| shown.iter().any(|k| keys.contains(k))).map(|(goattyd, _)| goattyd);
+        hit.next().filter(|_| hit.next().is_none()).cloned()
+    };
+    addresses.iter().map(|(a, keys)| (a.clone(), one(keys))).collect()
+}
+
+/// Recognize paired computers behind SSH addresses nothing else ties to them
+/// (a server's public address) by their SSH host keys, and remember them
+/// (`HostIds::addresses`). Runs again only when there's something new to
+/// compare: it asks the SSH servers of the user's paired computers.
+fn recognize(cx: &mut App) {
+    let Some(config) = cx.try_global::<HostList>().filter(|l| l.read).map(|l| l.discovered.clone()) else { return };
+    let Some((known, Some(discovery))) = cx.try_global::<TailnetList>().map(|l| (l.known.clone(), l.discovery.clone())) else { return };
+    let ssh = &cx.global::<AppSettings>().client;
+    if !ssh.ssh.merge_routes {
+        return;
+    }
+    let compare = to_compare(ssh, &config, &known, &discovery);
+    if compare.addresses.is_empty() || compare.computers.is_empty() {
+        return;
+    }
+    {
+        let mut state = STATE.lock();
+        if state.recognized.as_ref() == Some(&compare) {
+            return;
+        }
+        state.recognized = Some(compare.clone());
+    }
+    cx.spawn(async move |cx| {
+        let found = cx
+            .background_executor()
+            .spawn(async move {
+                let addresses: BTreeMap<String, Vec<String>> =
+                    compare.addresses.into_iter().map(|a| (a.clone(), ssh_keys::known(&a))).filter(|(_, keys)| !keys.is_empty()).collect();
+                if addresses.is_empty() {
+                    return false;
+                }
+                let at: Vec<&str> = compare.computers.values().map(String::as_str).collect();
+                let mut shown = ssh_keys::scan(&at);
+                let computers: BTreeMap<String, Vec<String>> =
+                    compare.computers.iter().filter_map(|(key, addr)| Some((key.clone(), shown.remove(addr)?))).collect();
+                let matches = match_ssh_keys(&addresses, &computers);
+                log::debug!("ssh host keys: {} addresses, {} computers answered", addresses.len(), computers.len());
+                update_ids(|ids| {
+                    for (address, goattyd) in matches {
+                        match goattyd {
+                            Some(k) => drop(ids.addresses.insert(address, k)),
+                            // Another computer has the address now. One that didn't answer may still have it.
+                            None if ids.addresses.get(&address).is_some_and(|k| computers.contains_key(k)) => {
+                                drop(ids.addresses.remove(&address))
+                            }
+                            None => {}
+                        }
+                    }
+                })
+            })
+            .await;
+        if found {
+            cx.update(rebuild);
+        }
+    })
+    .detach();
+}
+
+/// Change what was learned and save it; whether anything changed. Blocks.
+fn update_ids(change: impl FnOnce(&mut HostIds)) -> bool {
+    let _saving = SAVING.lock();
+    let mut state = STATE.lock();
+    let ids = state.ids.get_or_insert_with(load_ids);
+    let before = ids.clone();
+    change(ids);
+    if *ids == before {
+        return false;
+    }
+    let ids = ids.clone();
+    drop(state);
+    if let Some(path) = host_ids::state_file()
+        && let Err(e) = ids.save(&path)
+    {
+        log::warn!("couldn't save {}: {e}", path.display());
+    }
+    true
 }
 
 /// Work out the computers again. Open connections get the routes theirs has
@@ -563,10 +717,15 @@ pub fn rebuild(cx: &mut App) {
         return;
     }
     for conn in pool::all() {
-        let Some(c) = of(conn.endpoint()) else { continue };
         // Keep what the connection learned about its routes (a Windows host,
         // the shared login).
         let old = conn.routes();
+        let Some(c) = of(conn.endpoint()) else {
+            // Its other routes turned out to lead elsewhere (another account).
+            let now = conn.route();
+            conn.set_routes(old.into_iter().filter(|r| r.same(conn.endpoint()) || r.same(&now)).collect());
+            continue;
+        };
         conn.set_routes(c.endpoints().into_iter().map(|e| old.iter().find(|o| o.same(&e)).cloned().unwrap_or(e)).collect());
     }
     // The lists that show hosts observe it.
@@ -596,25 +755,12 @@ pub fn learn(conn: &Connection, key: &str, cx: &mut App) {
                     };
                     (name, SshId { key: host.clone(), target })
                 });
-                let _saving = SAVING.lock();
-                let mut state = STATE.lock();
-                let ids = state.ids.get_or_insert_with(load_ids);
-                let before = ids.clone();
-                ids.ssh.extend(ssh);
-                if !user.is_empty() {
-                    ids.users.insert(host, user);
-                }
-                if *ids == before {
-                    return false;
-                }
-                let ids = ids.clone();
-                drop(state);
-                if let Some(path) = host_ids::state_file()
-                    && let Err(e) = ids.save(&path)
-                {
-                    log::warn!("couldn't save {}: {e}", path.display());
-                }
-                true
+                update_ids(|ids| {
+                    ids.ssh.extend(ssh);
+                    if !user.is_empty() {
+                        ids.users.insert(host, user);
+                    }
+                })
             })
             .await;
         if learned {
@@ -770,7 +916,7 @@ pub(crate) mod tests {
 
     fn learned(entries: &[(&str, &str, &str)]) -> HostIds {
         let ssh = entries.iter().map(|(h, k, t)| ((*h).into(), SshId { key: (*k).into(), target: (*t).into() })).collect();
-        HostIds { ssh, users: BTreeMap::new() }
+        HostIds { ssh, ..Default::default() }
     }
 
     #[test]
@@ -814,6 +960,51 @@ pub(crate) mod tests {
         assert_eq!(orders(&book(&s, &[], &hosts, &ids)).len(), 1);
         let ids = learned(&[("192.168.1.5", "other", "@192.168.1.5:22")]);
         assert!(orders(&book(&settings(&["192.168.1.5"]), &[], &hosts, &ids)).is_empty());
+    }
+
+    #[test]
+    fn a_public_address_is_recognized_by_its_ssh_host_key() {
+        let conf = [config("vps", "203.0.113.5", None), ConfigHost { port: Some(2222), ..config("inside", "203.0.113.5", None) }];
+        let hosts = [known("box", "k", None)];
+        let s = ClientSettings::default();
+        assert!(orders(&book(&s, &conf, &hosts, &HostIds::default())).is_empty());
+        let mut ids = HostIds::default();
+        ids.addresses.insert("203.0.113.5".into(), "k".into());
+        let b = book(&s, &conf, &hosts, &ids);
+        assert_eq!(orders(&b), [["tailnet:box.tail1.ts.net", "ssh:vps"]]);
+        // Another account there is another goattyd.
+        ids.users.insert("k".into(), "other".into());
+        assert!(orders(&book(&s, &conf, &hosts, &ids)).is_empty());
+    }
+
+    #[test]
+    fn ssh_host_keys_match_one_computer() {
+        let keys = |l: &[(&str, &[&str])]| -> BTreeMap<String, Vec<String>> {
+            l.iter().map(|(n, k)| ((*n).into(), k.iter().map(|k| (*k).into()).collect())).collect()
+        };
+        let addresses = keys(&[("a", &["ed-a", "rsa-a"]), ("b", &["ed-b"]), ("cloned", &["ed-c"])]);
+        let computers = keys(&[("k1", &["ed-a"]), ("k2", &["ed-c"]), ("k3", &["ed-c"])]);
+        let m = match_ssh_keys(&addresses, &computers);
+        assert_eq!((m["a"].as_deref(), m["b"].as_deref(), m["cloned"].as_deref()), (Some("k1"), None, None));
+    }
+
+    #[test]
+    fn the_only_account_is_assumed_until_the_first_connection() {
+        let hosts = [known("box", "k", None)];
+        let one = settings(&["media@100.64.0.7"]);
+        let b = book(&one, &[], &hosts, &HostIds::default());
+        assert_eq!(orders(&b), [["tailnet:box.tail1.ts.net", "ssh:media@100.64.0.7"]]);
+        assert!(b.computers[0].routes[1].assumed);
+        // Two accounts: it could be either.
+        let two = settings(&["media@100.64.0.7", "deploy@100.64.0.7"]);
+        assert!(orders(&book(&two, &[], &hosts, &HostIds::default())).is_empty());
+        let mut ids = HostIds::default();
+        ids.users.insert("k".into(), "media".into());
+        let b = book(&two, &[], &hosts, &ids);
+        assert_eq!(orders(&b), [["tailnet:box.tail1.ts.net", "ssh:media@100.64.0.7"]]);
+        assert!(!b.computers[0].routes[1].assumed);
+        ids.users.insert("k".into(), "somebody".into());
+        assert!(orders(&book(&one, &[], &hosts, &ids)).is_empty());
     }
 
     #[test]
