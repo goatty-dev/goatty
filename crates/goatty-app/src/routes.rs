@@ -770,6 +770,30 @@ pub fn learn(conn: &Connection, key: &str, cx: &mut App) {
     .detach();
 }
 
+/// A host that leads to the goattyd with host key `key`: its computer's first
+/// route, else the paired host or an SSH host it was learned for that still
+/// means the same address. Not a host set to plain SSH. Reads a few small
+/// files: call off the UI thread.
+pub fn host_with_key(key: &str, ssh: &SshSettings) -> Option<HostRef> {
+    load();
+    let (known, config) = (crate::tailnet::known(), ssh_config::user_hosts());
+    let mut state = STATE.lock();
+    let computers = state.book.clone();
+    let found = computers.iter().flat_map(|b| &b.computers).find(|c| c.key.as_deref() == Some(key));
+    if let Some(c) = found {
+        return Some(c.lead().host.clone());
+    }
+    leads_to_key(key, ssh, &config, &known, state.ids.get_or_insert_with(load_ids))
+}
+
+fn leads_to_key(key: &str, ssh: &SshSettings, config: &[ConfigHost], known: &[KnownHost], ids: &HostIds) -> Option<HostRef> {
+    if let Some(h) = known.iter().find(|h| h.key == key) {
+        return Some(HostRef::Tailnet { dns: h.dns.clone(), name: h.name.clone() });
+    }
+    let usable = |h: &&String| !ssh.plain(h) && ids.key(h, &Address::of(h, config).target()) == Some(key);
+    ids.ssh.keys().find(usable).map(|h| HostRef::Ssh(h.clone()))
+}
+
 // ---- picking a route ----------------------------------------------------------
 
 /// Try `route` first for `computer` from now on (`None`: automatic again),
@@ -1033,6 +1057,22 @@ pub(crate) mod tests {
         inside.proxied = true;
         let conf = [config("nas", "10.0.0.9", None), container, inside];
         assert!(orders(&book(&ClientSettings::default(), &conf, &[], &HostIds::default())).is_empty());
+    }
+
+    #[test]
+    fn a_key_leads_back_to_a_host() {
+        let conf = [config("pi", "192.168.1.5", Some("pi"))];
+        let ids = learned(&[("pi", "k", "pi@192.168.1.5:22"), ("old", "k2", "me@10.0.0.1:22")]);
+        let mut s = ClientSettings::default().ssh;
+        let at = |s: &SshSettings, key: &str, known: &[KnownHost]| leads_to_key(key, s, &conf, known, &ids);
+        assert_eq!(at(&s, "k", &[]), Some(HostRef::Ssh("pi".into())));
+        // Pairing needs no login.
+        assert!(matches!(at(&s, "k", &[known("box", "k", None)]), Some(HostRef::Tailnet { .. })));
+        // `old` means another address now.
+        assert_eq!(at(&s, "k2", &[]), None);
+        assert_eq!(at(&s, "unknown", &[]), None);
+        s.edit("pi", true, |h| h.plain = true);
+        assert_eq!(at(&s, "k", &[]), None);
     }
 
     #[test]

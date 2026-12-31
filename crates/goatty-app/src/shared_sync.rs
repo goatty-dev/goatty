@@ -23,6 +23,9 @@
 //!   preserve each host's active value and surface one non-blocking toast
 //!   linking to the flat conflict list in Settings → Sync.
 //!
+//! Hosts that follow but have no tab open are visited in the background
+//! ([`background`]), so changes don't wait for the next connect.
+//!
 //! Older daemons keep the push sync (`shell_sync`). Edits made in the
 //! settings window go through [`publish`].
 
@@ -30,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
+use goatty_client::Connection;
 use goatty_config::shared::{self, ClientState, Conflict, Entry, Hlc, PluginPin, SharedDoc, Signer, Trust};
 use goatty_config::{HostSettings, store};
 use goatty_shell::shared::api::Status;
@@ -38,6 +42,8 @@ use gpui::{App, Global};
 
 use crate::settings_window::{self, HostLink, Page};
 use crate::toast::{self, Toast};
+
+pub mod background;
 
 /// What the user chose for syncing right after installing `goattyd` on a new
 /// host from [`crate::connect::ConnectView`] (#382).
@@ -113,6 +119,8 @@ pub struct Shared {
     recorded: u64,
     /// Exchanges running now.
     running: usize,
+    /// Visits to hosts without a connection.
+    away: background::Away,
 }
 
 impl Global for Shared {}
@@ -132,11 +140,12 @@ pub struct Known {
 /// How a host stands, for the badge next to it (#382).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Standing {
-    /// Member + trusts the active signers + up to date (green).
+    /// Member + trusts the active signers + had everything when it was last
+    /// exchanged with, connected now or not (green).
     Synced,
     /// Remote host has an unadopted / unapproved shared config available (amber).
     Available,
-    /// Member, but offline, behind, or the last exchange/apply failed (amber).
+    /// Member, but behind, not met yet in this run, or the last exchange/apply failed (amber).
     Waiting,
     /// Explicitly opted out (`member == false`, or declined) (neutral).
     Separate,
@@ -271,10 +280,12 @@ impl Shared {
             match self.doc.member(id, &self.trust) {
                 Some(true) => {
                     let st = k.and_then(|k| k.status.as_ref());
+                    // A host without a connection counts too: it has what it had
+                    // when goatty last visited it.
                     let agrees = st.is_some_and(|s| s.member == Some(true));
                     let failed = k.is_some_and(|k| k.error.is_some()) || st.and_then(|s| s.last_apply.as_ref()).is_some_and(apply_failed);
                     let behind = st.is_some_and(|s| !self.doc.newer_than(&s.have).is_empty());
-                    if online && agrees && !failed && !behind { Standing::Synced } else { Standing::Waiting }
+                    if agrees && !failed && !behind { Standing::Synced } else { Standing::Waiting }
                 }
                 Some(false) => Standing::Separate,
                 None => {
@@ -477,6 +488,8 @@ pub fn apply_failed(a: &goatty_shell::shared::api::Applied) -> bool {
 pub struct Outcome {
     pub x: host_shared::Exchange,
     pub links: Vec<HostLink>,
+    /// How many of `links`, at the end, are visits that end with the exchange.
+    visits: usize,
     pub me: String,
 }
 
@@ -641,6 +654,25 @@ fn run_exchange(
     cx: &mut App,
     done: impl FnOnce(Result<Arc<Outcome>>, &mut App) + 'static,
 ) {
+    exchange_with_visits(extra, mode, hint, Vec::new(), cx, move |r, cx| {
+        // What this exchange changed may be news for hosts without a tab.
+        if r.as_ref().is_ok_and(|o| o.is_local_member()) {
+            background::soon(cx);
+        }
+        done(r, cx);
+    });
+}
+
+/// [`run_exchange`], also with the hosts behind `visits`: connections made
+/// for this exchange only.
+fn exchange_with_visits(
+    extra: Vec<Entry>,
+    mode: SyncMode,
+    hint: Option<HostLink>,
+    visits: Vec<Arc<Connection>>,
+    cx: &mut App,
+    done: impl FnOnce(Result<Arc<Outcome>>, &mut App) + 'static,
+) {
     let seq = {
         let s = cx.default_global::<Shared>();
         s.started += 1;
@@ -653,7 +685,14 @@ fn run_exchange(
             .spawn(async move {
                 let me = device()?;
                 let me_id = me.device();
-                let links = peers(hint);
+                let mut links = peers(hint);
+                // A tab may have connected to the same host meanwhile.
+                let connected = |c: &Connection| {
+                    links.iter().any(|l| matches!(l, HostLink::Daemon(d) if crate::hosts::pool::leads_to(d, c.endpoint())))
+                };
+                let visits: Vec<_> = visits.into_iter().filter(|c| !connected(c)).map(HostLink::Daemon).collect();
+                let visiting = visits.len();
+                links.extend(visits);
                 anyhow::ensure!(!links.is_empty(), "no goatty host to exchange the shared config with");
                 let refs: Vec<&dyn Peer> = links.iter().map(|l| l as &dyn Peer).collect();
 
@@ -665,7 +704,7 @@ fn run_exchange(
                     for (i, e) in &x.errors {
                         log::info!("shared config: inspect with {} failed: {e}", links[*i].label());
                     }
-                    return Ok(Arc::new(Outcome { x, links, me: me_id }));
+                    return Ok(Arc::new(Outcome { x, links, visits: visiting, me: me_id }));
                 };
 
                 let peer_access: Vec<(&dyn Peer, PeerAccess)> = links.iter().zip(access).map(|(link, a)| (link as &dyn Peer, a)).collect();
@@ -679,7 +718,7 @@ fn run_exchange(
                 for (i, e) in &x.errors {
                     log::info!("shared config: exchange with {} failed: {e}", links[*i].label());
                 }
-                Ok(Arc::new(Outcome { x, links, me: me_id }))
+                Ok(Arc::new(Outcome { x, links, visits: visiting, me: me_id }))
             })
             .await;
         cx.update(|cx| {
@@ -787,9 +826,10 @@ fn record(o: &Outcome, seq: u64, cx: &mut App) {
         } else {
             remote_label(link)
         };
-        state
-            .hosts
-            .insert(status.host.clone(), Known { label, link: Some(link.clone()), status: Some(status), synced_unix: Some(now), error });
+        state.away.met(&status.host);
+        // Holding on to a visit would keep its connection open.
+        let link = (i < o.links.len() - o.visits).then(|| link.clone());
+        state.hosts.insert(status.host.clone(), Known { label, link, status: Some(status), synced_unix: Some(now), error });
     }
     // Hosts no longer connected stay listed, without a link.
     for k in state.hosts.values_mut() {
@@ -2251,7 +2291,24 @@ pub fn sync_now(cx: &mut App) {
         link = None;
     }
     let id = toast::show(cx, Toast::loading("Syncing your shell config…").key("shared.sync"));
-    run_exchange(Vec::new(), SyncMode::DiscoverAndSyncMembers, link, cx, move |r, cx| {
+    let away = background::members_away(cx);
+    background::visit(away, false, cx, move |visits, unreached, cx| sync_now_with(id, link, visits, unreached, cx));
+}
+
+fn sync_now_with(
+    id: toast::ToastId,
+    link: Option<HostLink>,
+    visits: Vec<Arc<Connection>>,
+    unreached: Vec<(String, background::Unreached)>,
+    cx: &mut App,
+) {
+    exchange_with_visits(Vec::new(), SyncMode::DiscoverAndSyncMembers, link, visits, cx, move |r, cx| {
+        let missed: Vec<String> = unreached
+            .iter()
+            .map(|(host, why)| {
+                format!("{}: {}", state(cx).map_or_else(|| shared::short_id(host).to_owned(), |s| s.label(host)), why.text())
+            })
+            .collect();
         let t = match r {
             Ok(o) => {
                 let reached = o.x.statuses.iter().filter(|s| s.is_some()).count();
@@ -2267,16 +2324,23 @@ pub fn sync_now(cx: &mut App) {
                             .body("Turn it on for any host under Settings → Sync.")
                     }
                 } else {
-                    Toast::success(format!("Shell config synced with {reached} host(s)")).body(if pushed == 0 {
-                        "Everything was up to date.".to_string()
+                    let passed_on = match pushed {
+                        0 => "Everything was up to date.".to_string(),
+                        n => format!("{n} change(s) passed on."),
+                    };
+                    let title = format!("Shell config synced with {reached} host(s)");
+                    if missed.is_empty() {
+                        Toast::success(title).body(passed_on)
                     } else {
-                        format!("{pushed} change(s) passed on.")
-                    })
+                        Toast::info(title).body(format!("{passed_on} Not reached:\n{}", missed.join("\n")))
+                    }
                 };
                 if !o.x.errors.is_empty() {
-                    let lines: Vec<String> = o.x.errors.iter().map(|(i, e)| format!("{}: {e}", o.links[*i].label())).collect();
+                    let mut lines: Vec<String> = o.x.errors.iter().map(|(i, e)| format!("{}: {e}", o.links[*i].label())).collect();
+                    lines.extend(missed);
                     t = Toast::warning("Synced part of your shell config").body(lines.join("\n"));
                 }
+                background::hang_up(o, cx);
                 t
             }
             Err(e) => Toast::error("Couldn't sync your shell config").body(format!("{e:#}")),

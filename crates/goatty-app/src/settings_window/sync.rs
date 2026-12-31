@@ -11,6 +11,7 @@ use gpui::{AnyElement, Context, FocusHandle, IntoElement, MouseButton, ParentEle
 use super::SettingsWindow;
 use super::hosts::hash;
 use super::kit::{self, row, section};
+use crate::settings::AppSettings;
 use crate::ui::controls::{ButtonKind, Tone, badge, button, button_with, toggle};
 use crate::ui::dialog::{Dialog, Size as DialogSize};
 use crate::ui::focus;
@@ -83,7 +84,7 @@ impl SettingsWindow {
                 1 => "This computer syncs its shell setup with 1 host".to_string(),
                 n => format!("This computer syncs its shell setup with {n} hosts"),
             };
-            row(ui, title).icon(Icon::ArrowLeftRight).desc(WHAT_SYNCS).control(sync_now("Sync now"))
+            row(ui, title).icon(Icon::ArrowLeftRight).desc(WHAT_SYNCS).control(sync_now("Sync all now"))
         } else {
             row(ui, "Not syncing yet")
                 .icon(Icon::ArrowLeftRight)
@@ -94,7 +95,19 @@ impl SettingsWindow {
                 ))
                 .control(sync_now("Check hosts"))
         };
-        kit::group(ui).child(r)
+        let on = cx.global::<AppSettings>().file.value.ssh.background_sync;
+        kit::group(ui).child(r).child(
+            row(ui, BACKGROUND)
+                .desc(if on {
+                    "Changes also reach hosts you have no tab on, if goattyd runs there and they need no login from you"
+                } else {
+                    "Changes wait until you open a tab on a host or sync it here"
+                })
+                .control(toggle("shared-background-sync", on, ui, |_, cx| {
+                    AppSettings::update(cx, |s| s.ssh.background_sync = !s.ssh.background_sync);
+                    shared_sync::background::soon(cx);
+                })),
+        )
     }
 
     /// Conflicts that need a choice, when there are any.
@@ -605,7 +618,8 @@ impl SettingsWindow {
     /// honest standing badges and inline opt-in choices.
     fn shared_section(&self, ui: Ui, cx: &Context<'_, Self>) -> kit::Section {
         use crate::shared_sync::{self, Standing};
-        let mut sec = section(ui, HOSTS).desc("Turn a host on to give it the same shell setup; changes reach it when it connects");
+        let mut sec =
+            section(ui, HOSTS).desc("Turn a host on to give it the same shell setup; a host waiting for changes can be synced now");
         let Some(state) = shared_sync::state(cx) else {
             return sec
                 .child(kit::empty(ui, Icon::Refresh, "No hosts yet", "Connect to a host, or check hosts above, to list them here."))
@@ -670,6 +684,13 @@ impl SettingsWindow {
             if offline_join {
                 detail.push("connect to it to sync".into());
             }
+            if state.visiting(&id) {
+                detail.push("syncing…".into());
+            } else if standing == Standing::Waiting
+                && let Some(why) = state.unreached(&id)
+            {
+                detail.push(why.text().into());
+            }
             if checking {
                 detail.push("checking differences…".into());
             }
@@ -714,7 +735,22 @@ impl SettingsWindow {
                     ))
             } else {
                 let host_toggle = host.clone();
-                div().flex().items_center().gap(px(10.)).child(badge(standing.label(), tone, ui)).child(
+                let sync = (standing == Standing::Waiting && state.me.as_deref() != Some(id.as_str()) && !state.visiting(&id)).then(|| {
+                    let host = id.clone();
+                    button_with(
+                        ("shared-sync-host", hash(&id)),
+                        Some(Icon::Refresh),
+                        "Sync now",
+                        ButtonKind::Normal,
+                        ui,
+                        self.act_window(cx, move |v, window, cx| {
+                            focus::hand_over(&v.focus, focus::Handover::Control("shared-sync-now".into()), window, cx);
+                            shared_sync::background::sync_host(host.clone(), cx);
+                        }),
+                    )
+                    .aria_label(SharedString::from(format!("Sync {label} now")))
+                });
+                div().flex().items_center().flex_wrap().gap(px(10.)).child(badge(standing.label(), tone, ui)).children(sync).child(
                     toggle(
                         ("shared-member", hash(&id)),
                         member,
@@ -753,6 +789,9 @@ impl SettingsWindow {
 
 /// The hosts section's title (and its search entry's label).
 pub(super) const HOSTS: &str = "Hosts that sync";
+
+/// The background switch's label (and its search entry's).
+pub(super) const BACKGROUND: &str = "Sync hosts in the background";
 
 const WHAT_SYNCS: &str = "Your prompt, aliases, plugins and history settings follow you; each machine keeps its own shell program, \
      PATH and startup files";

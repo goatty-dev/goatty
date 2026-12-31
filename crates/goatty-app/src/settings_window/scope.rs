@@ -106,11 +106,11 @@ fn picker_options(targets: &[Target], ui: Ui) -> Vec<super::kit::Opt<String>> {
 fn target_text(t: &Target) -> (String, String, Reach) {
     let label = match (t.this_tab, t.reach) {
         (true, _) => format!("{} · this tab", t.label),
-        (false, Reach::Offline) => format!("{} · offline", t.label),
+        (false, Reach::Offline) => format!("{} · not connected", t.label),
         (false, _) => t.label.clone(),
     };
     let desc = match t.reach {
-        Reach::Offline => "Its overrides wait until it connects".to_string(),
+        Reach::Offline => "A change here reaches it with the next sync".to_string(),
         Reach::Waiting => format!("Waiting to sync · a change here becomes an override for {}", t.label),
         Reach::Online => format!("A change here becomes an override for {}", t.label),
     };
@@ -861,7 +861,10 @@ mod tests {
         assert_eq!(ids, ["devbox", "me", "laptop"], "non-members aren't offered");
         assert!(got[0].this_tab && !got[1].this_tab);
         assert_eq!(target_text(&got[0]).0, "devbox · this tab");
-        assert_eq!(target_text(&got[2]), ("laptop · offline".into(), "Its overrides wait until it connects".into(), Reach::Offline));
+        assert_eq!(
+            target_text(&got[2]),
+            ("laptop · not connected".into(), "A change here reaches it with the next sync".into(), Reach::Offline)
+        );
         let waiting = Target { id: "x".into(), label: "x".into(), this_tab: false, reach: Reach::Waiting };
         assert!(target_text(&waiting).1.starts_with("Waiting to sync"));
     }

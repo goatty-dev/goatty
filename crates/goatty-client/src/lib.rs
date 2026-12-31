@@ -42,7 +42,7 @@ pub mod wsl;
 
 pub use connection::{
     AttachRequest, ByteCounter, Connection, HostSettingsApplied, HostSettingsReply, ReplyLost, SessionsCallback, WorkspaceEvent,
-    WorkspaceSink, WorkspacesCallback,
+    WorkspaceSink, WorkspacesCallback, needs_user_input,
 };
 pub use control::Control;
 pub use goatty_proto::{

@@ -26,7 +26,7 @@ Sync is **opt-in** — fresh installs start local-only and never silently overwr
 
 - **Connecting to a host:** goatty asks once whether to **Sync shell config** (choosing which side to start from or keeping differences as overrides) or **Keep separate**.
 - **Installing `goattyd` on a new host:** if this computer already syncs, the install prompt offers a single opt-in toggle to include the new host.
-- **Managing hosts:** [Settings → Sync](goatty://settings/sync) lists every host with its live status (**Synced**, **Shared config available**, **Waiting to sync**, **Separate**, **Offline**), lets you join or leave, and has **Sync now**.
+- **Managing hosts:** [Settings → Sync](goatty://settings/sync) lists every host with its live status (**Synced**, **Shared config available**, **Waiting to sync**, **Separate**, **Offline**), lets you join or leave, and has **Sync now** for each host that waits for changes and **Sync all now** for all of them.
 
 ## Edit once, or override per host
 
@@ -47,7 +47,16 @@ Changes to different settings merge automatically. If two devices concurrently e
 
 ## How & when it syncs
 
-Hosts never talk to each other directly — your goatty window carries signed updates whenever you connect, reconnect, apply an edit, or click **Sync now**. Offline hosts catch up on next connect.
+Hosts never talk to each other directly — your goatty window carries signed updates whenever you connect, reconnect, apply an edit, or click **Sync now**.
+
+Hosts you have no tab on get your changes too. A few seconds after an edit, goatty connects to them in the background, passes the changes on, and disconnects, so the next device that connects there already finds them. This works for hosts you've connected to from this computer before, when:
+
+- `goattyd` is running there (it doesn't need any sessions). goatty never starts it in the background.
+- goatty can log in without asking you, with an SSH key or agent, or because the computers are [paired](/docs/using/remote-hosts).
+
+A host that can't be reached is tried again every 10 minutes while goatty runs. If one needs your login, its row on [Settings → Sync](goatty://settings/sync) says so, and **Sync now** there asks for it. WSL distributions sync when you open a tab in them.
+
+To have changes wait until you connect or click **Sync now**, turn off [Sync hosts in the background](goatty://settings/sync?setting=ssh.background_sync).
 
 Plugins install on their own only when it's safe: registry plugins from a registry that host trusts, and personal plugins whose exact files you already approved there. Anything else waits on [Settings → Sync](goatty://settings/sync) for a review.
 

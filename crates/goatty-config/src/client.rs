@@ -1237,6 +1237,9 @@ pub struct SshSettings {
     /// The ways the user picked for single computers, tried before
     /// `prefer_route`: `ssh:<host>` or `tailnet:<name>`, one per computer.
     pub first_routes: Vec<String>,
+    /// Bring shared shell config changes to the hosts that follow it without
+    /// a tab there: goatty visits them in the background.
+    pub background_sync: bool,
 }
 
 impl Default for SshSettings {
@@ -1249,6 +1252,7 @@ impl Default for SshSettings {
             merge_routes: true,
             prefer_route: RoutePreference::Paired,
             first_routes: Vec::new(),
+            background_sync: true,
         }
     }
 }
