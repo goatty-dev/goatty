@@ -755,7 +755,7 @@ jobs:
         with:
           name: mobile-pins
           path: crates/goatty-mobile-core/src
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with: { distribution: temurin, java-version: 21 }
       - uses: dtolnay/rust-toolchain@stable
         with:
