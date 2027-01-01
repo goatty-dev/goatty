@@ -15,6 +15,15 @@
 //! toast::show(cx, Toast::info("Text size 15 px").key("view.zoom"));
 //! ```
 //!
+//! A toast that asks for something, or says something waits, can be overtaken:
+//! it's done on a settings page, in another window or on another computer
+//! while the toast sits there. Say when it still holds ([`Toast::while_true`])
+//! and call [`recheck`] when that state changes: a toast that doesn't hold any
+//! more goes away or isn't shown at all. When only a host or a file knows, give
+//! the question to ask it ([`Toast::checked_by`]): it's asked again when the
+//! user comes back to the window, now and then while they look at it, and on
+//! [`recheck`].
+//!
 //! Toasts never take focus: the terminal keeps the keyboard, and clicking a
 //! toast's button doesn't move focus either. Several stack into a deck that
 //! fans out under the pointer; a toast can be swiped away sideways. They
@@ -52,6 +61,7 @@ pub mod stack;
 
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use gpui::{AnyWindowHandle, App, Global, SharedString, WeakEntity, Window};
@@ -122,6 +132,27 @@ impl fmt::Debug for ToastAction {
     }
 }
 
+/// Whether what a toast says is still so ([`Toast::while_true`]).
+#[derive(Clone)]
+pub struct Holds(Rc<dyn Fn(&App) -> bool>);
+
+impl fmt::Debug for Holds {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Holds")
+    }
+}
+
+/// Asks a host or a file whether what a toast says is still so
+/// ([`Toast::checked_by`]).
+#[derive(Clone)]
+pub struct Check(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl fmt::Debug for Check {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Check")
+    }
+}
+
 /// What a toast shows. Build one with [`Toast::info`] and friends.
 #[derive(Debug, Clone)]
 pub struct Toast {
@@ -136,6 +167,10 @@ pub struct Toast {
     pub lifetime: Lifetime,
     /// Buttons; the first is drawn as the primary one.
     pub actions: Vec<ToastAction>,
+    /// Goes away once this is false (`None`: always holds).
+    pub holds: Option<Holds>,
+    /// Goes away once this answers false (asked off the UI thread).
+    pub check: Option<Check>,
 }
 
 /// Extra time per character past this many (title + body).
@@ -147,7 +182,7 @@ const MAX_AUTO: Duration = Duration::from_secs(15);
 
 impl Toast {
     pub fn new(level: Level, title: impl Into<SharedString>) -> Self {
-        Self { level, title: title.into(), body: None, key: None, lifetime: Lifetime::Auto, actions: Vec::new() }
+        Self { level, title: title.into(), body: None, key: None, lifetime: Lifetime::Auto, actions: Vec::new(), holds: None, check: None }
     }
 
     pub fn info(title: impl Into<SharedString>) -> Self {
@@ -198,6 +233,27 @@ impl Toast {
     pub fn action(mut self, label: impl Into<SharedString>, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.actions.push(ToastAction { label: label.into(), run: Rc::new(f) });
         self
+    }
+
+    /// The toast only makes sense while `holds` is true: it isn't shown when
+    /// that's false already, and goes away when it turns false. `holds` runs
+    /// while a window is being drawn or updated, so it may read globals only.
+    pub fn while_true(mut self, holds: impl Fn(&App) -> bool + 'static) -> Self {
+        self.holds = Some(Holds(Rc::new(holds)));
+        self
+    }
+
+    /// Like [`while_true`](Self::while_true) for what isn't known in this
+    /// process: `check` may block (it runs off the UI thread) and answers
+    /// true when it can't tell.
+    pub fn checked_by(mut self, check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        self.check = Some(Check(Arc::new(check)));
+        self
+    }
+
+    /// Whether what it says is still so, as far as this process knows.
+    pub fn still_true(&self, cx: &App) -> bool {
+        self.holds.as_ref().is_none_or(|h| (h.0)(cx))
     }
 
     /// How long this toast stays visible, `None` for sticky.
@@ -252,7 +308,9 @@ enum Op {
     Show(ToastId, Toast),
     Update(ToastId, Toast),
     Dismiss(ToastId),
+    DismissKey(SharedString),
     DismissAll,
+    Recheck,
 }
 
 /// Show `toast` in the active goatty window.
@@ -278,9 +336,23 @@ pub fn dismiss(cx: &mut App, id: ToastId) {
     deliver(cx, None, Op::Dismiss(id));
 }
 
+/// Dismiss the toast with `key`, in whichever window it shows.
+pub fn dismiss_key(cx: &mut App, key: impl Into<SharedString>) {
+    deliver(cx, None, Op::DismissKey(key.into()));
+}
+
 /// Dismiss every toast in every window.
 pub fn dismiss_all(cx: &mut App) {
     deliver(cx, None, Op::DismissAll);
+}
+
+/// Take away the toasts that don't hold any more ([`Toast::while_true`],
+/// [`Toast::checked_by`]). Call it when something such toasts are about
+/// changed.
+pub fn recheck(cx: &mut App) {
+    if cx.has_global::<ToastCenter>() {
+        deliver(cx, None, Op::Recheck);
+    }
 }
 
 /// Press the main (first) button of the newest toast in `window` that has
@@ -288,6 +360,9 @@ pub fn dismiss_all(cx: &mut App) {
 pub fn press_primary(window: &mut Window, cx: &mut App) -> bool {
     let handle = window.window_handle();
     let layer = cx.try_global::<ToastCenter>().and_then(|c| c.layers.iter().find(|r| r.window == handle)).and_then(|r| r.layer.upgrade());
+    if let Some(l) = &layer {
+        l.update(cx, |l, cx| l.recheck(cx));
+    }
     let Some((id, run)) = layer.as_ref().and_then(|l| l.read(cx).primary_action()) else { return false };
     // Like a click: run it (outside the layer, it may show toasts), then dismiss.
     run(window, cx);
@@ -343,10 +418,24 @@ fn apply(cx: &mut App, window: Option<AnyWindowHandle>, op: Op) {
         .or(layers.last())
         .map(|(_, l, _)| l.clone());
     match op {
-        Op::Show(id, toast) => match target {
-            Some(layer) => layer.update(cx, |l, cx| l.show(id, toast, cx)),
-            None => cx.default_global::<ToastCenter>().pending.push((id, toast)),
-        },
+        Op::Show(id, toast) | Op::Update(id, toast) if !toast.still_true(cx) => {
+            log::info!("toast not shown, it's settled already: {}", toast.title);
+            // What it would have replaced (a loading toast) is over too.
+            apply(cx, None, Op::Dismiss(id));
+        }
+        Op::Show(id, toast) => {
+            // The same feedback in another window is the older one.
+            if let Some(key) = toast.key.clone() {
+                let shown_in = target.as_ref().map(gpui::Entity::entity_id);
+                for (_, layer, _) in layers.iter().filter(|(_, l, _)| Some(l.entity_id()) != shown_in) {
+                    layer.update(cx, |l, cx| l.dismiss_key(&key, cx));
+                }
+            }
+            match target {
+                Some(layer) => layer.update(cx, |l, cx| l.show(id, toast, cx)),
+                None => cx.default_global::<ToastCenter>().pending.push((id, toast)),
+            }
+        }
         Op::Update(id, toast) => {
             if let Some((_, layer, _)) = layers.iter().find(|(_, l, _)| l.read(cx).contains(id)) {
                 layer.update(cx, |l, cx| l.update(id, toast, cx));
@@ -360,6 +449,23 @@ fn apply(cx: &mut App, window: Option<AnyWindowHandle>, op: Op) {
             cx.default_global::<ToastCenter>().pending.retain(|(pid, _)| *pid != id);
             for (_, layer, _) in &layers {
                 layer.update(cx, |l, cx| l.dismiss(id, cx));
+            }
+        }
+        Op::DismissKey(key) => {
+            cx.default_global::<ToastCenter>().pending.retain(|(_, t)| t.key.as_ref() != Some(&key));
+            for (_, layer, _) in &layers {
+                layer.update(cx, |l, cx| l.dismiss_key(&key, cx));
+            }
+        }
+        Op::Recheck => {
+            let mut pending = std::mem::take(&mut cx.default_global::<ToastCenter>().pending);
+            pending.retain(|(_, t)| t.still_true(cx));
+            cx.default_global::<ToastCenter>().pending.append(&mut pending);
+            for (_, layer, _) in &layers {
+                layer.update(cx, |l, cx| {
+                    l.recheck(cx);
+                    l.ask_checks(Duration::ZERO, cx);
+                });
             }
         }
         Op::DismissAll => {

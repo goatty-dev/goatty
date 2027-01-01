@@ -18,6 +18,12 @@
 //! the latest full release now or keep this one until the next release
 //! ([`left_pre_releases`]).
 //!
+//! goatty may be replaced while it runs, by the package manager it told the
+//! user about, `goatty update` or another goatty ([`install::replaced_by`]).
+//! Then the thing to do is restart, and goatty says that instead of telling
+//! about the release. Once a release was told, the file is watched, so the
+//! notification turns into **Restart** by itself.
+//!
 //! Each release is told once per run of the app. "goatty: Check for updates"
 //! in the palette, the About page and `goatty update` look right away, also
 //! with `updates.mode = off`.
@@ -45,6 +51,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(12 * 3600);
 const TICK: Duration = Duration::from_secs(3600);
 /// Leave the first minutes after start to connecting and the first prompt.
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(3 * 60);
+/// How often to look whether the release told about was installed meanwhile.
+const WATCH_EVERY: Duration = Duration::from_secs(10);
 const TOAST_KEY: &str = "app.update";
 
 #[derive(Default)]
@@ -53,8 +61,11 @@ struct State {
     last_check: Option<Instant>,
     /// A check or an install is running.
     busy: bool,
-    /// Installed by this run: the next start of goatty runs it.
+    /// Installed since this goatty started, by it or by others: the next
+    /// start of goatty runs it.
     installed: Option<Version>,
+    /// Waiting for the release told about to be installed ([`watch`]).
+    watching: bool,
     /// Releases already told about.
     told: HashSet<Version>,
 }
@@ -85,6 +96,7 @@ pub fn init(cx: &mut App) {
         let failed = cx
             .background_executor()
             .spawn(async {
+                install::remember_own_exe();
                 install::detected();
                 install::take_msi_failure()
             })
@@ -161,7 +173,7 @@ fn check(cx: &mut App, manual: bool) {
                 }
                 let cache = install::work_dir()?;
                 let release = Release::newest(&goatty_plugin::fetch::Curl { cache }, channel)?;
-                anyhow::Ok((install, Some(release)))
+                anyhow::Ok((install, Some((release, install::replaced_by()))))
             })
             .await;
         cx.update(|cx| {
@@ -185,7 +197,12 @@ fn check(cx: &mut App, manual: bool) {
                         done(cx, Toast::info("This goatty is built from source").body("Update it with git and cargo.").key(TOAST_KEY));
                     }
                 }
-                Ok((install, Some(release))) => {
+                // Restarting comes first, also with a newer one out by now.
+                Ok((_, Some((_, Some(v))))) => {
+                    cx.global_mut::<State>().installed = Some(v.clone());
+                    done(cx, installed_toast(&v));
+                }
+                Ok((install, Some((release, _)))) => {
                     if !release.is_newer() {
                         if manual {
                             done(
@@ -205,6 +222,7 @@ fn check(cx: &mut App, manual: bool) {
                         start_install(cx, install, release, false);
                     } else {
                         done(cx, release_toast(&install, &release, channel));
+                        watch(cx);
                     }
                 }
             }
@@ -213,12 +231,53 @@ fn check(cx: &mut App, manual: bool) {
     .detach();
 }
 
+/// A notification says what to install: look whether it was, until then.
+/// The notification makes way for "goatty 0.5.0 is installed".
+fn watch(cx: &mut App) {
+    let state = cx.global_mut::<State>();
+    if std::mem::replace(&mut state.watching, true) {
+        return;
+    }
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        loop {
+            cx.background_executor().timer(WATCH_EVERY).await;
+            let found = cx.background_executor().spawn(async { install::replaced_by() }).await;
+            let over = cx.update(|cx| {
+                let state = cx.global_mut::<State>();
+                // Installing it here reports by itself.
+                if state.installed.is_none()
+                    && !state.busy
+                    && let Some(v) = found
+                {
+                    log::info!("goatty {v} was installed over this one");
+                    state.installed = Some(v.clone());
+                    toast::show(cx, installed_toast(&v));
+                    toast::recheck(cx);
+                    cx.refresh_windows();
+                }
+                let state = cx.global_mut::<State>();
+                state.watching = state.installed.is_none();
+                !state.watching
+            });
+            if over {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+/// Whether nothing was installed over this goatty yet.
+fn nothing_installed(cx: &App) -> bool {
+    cx.try_global::<State>().is_none_or(|s| s.installed.is_none())
+}
+
 /// The channel went from pre-releases back to stable (the About page). On a
 /// pre-release, ask whether to go back to the latest full release now or
 /// keep this goatty until the next release is out (the stable channel
 /// takes it then by itself).
 pub fn left_pre_releases(cx: &mut App) {
-    if release::current().pre.is_empty() || cx.global::<State>().busy {
+    if release::current().pre.is_empty() || cx.global::<State>().busy || !nothing_installed(cx) {
         return;
     }
     cx.spawn(async move |cx: &mut AsyncApp| {
@@ -239,6 +298,7 @@ pub fn left_pre_releases(cx: &mut App) {
             Ok(Some((_, release))) if release.is_newer() => check_now(cx),
             Ok(Some((install, release))) => {
                 toast::show(cx, back_to_release_toast(&install, &release));
+                watch(cx);
             }
             Err(e) => {
                 toast::show(cx, Toast::error("Couldn't look up the latest release").body(format!("{e:#}")).key(TOAST_KEY));
@@ -252,7 +312,7 @@ pub fn left_pre_releases(cx: &mut App) {
 fn back_to_release_toast(install: &Install, release: &Release) -> Toast {
     let current = release::current();
     let v = &release.version;
-    let t = Toast::info(format!("Go back to goatty {v}?")).key(TOAST_KEY).duration(Duration::from_secs(60));
+    let t = Toast::info(format!("Go back to goatty {v}?")).key(TOAST_KEY).duration(Duration::from_secs(60)).while_true(nothing_installed);
     let keep = format!("Keep {current}");
     match install {
         // The Windows installer refuses an older version over a newer one.
@@ -310,7 +370,7 @@ fn release_toast(install: &Install, release: &Release, channel: UpdateChannel) -
     let notes = release.notes_url();
     let whats_new = move |_: &mut gpui::Window, cx: &mut App| crate::links::open_external_url(&notes, cx);
     let current = release::current();
-    let t = Toast::info(title).key(TOAST_KEY).duration(Duration::from_secs(30));
+    let t = Toast::info(title).key(TOAST_KEY).duration(Duration::from_secs(30)).while_true(nothing_installed);
     match install {
         _ if install.can_install() => {
             let (label, body) = if install.ends_sessions() {

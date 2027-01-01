@@ -82,6 +82,12 @@ const EXIT_DRIFT: f32 = 36.;
 /// the right, towards the edge, more naturally).
 const LEFT_RESISTANCE: f32 = 0.55;
 
+/// How often a toast that asks a host or a file whether it still holds does
+/// so while the user is at the window (a host may start a shell to tell).
+const CHECK_EVERY: Duration = Duration::from_secs(120);
+/// Coming back to the window asks again, but not more often than this.
+const CHECK_GAP: Duration = Duration::from_secs(10);
+
 /// Places in the deck: settles in ~0.35 s with a hint of overshoot.
 const LAYOUT: SpringConfig = SpringConfig::new(380., 33., 1.);
 /// Showing, hiding and revealing content.
@@ -180,6 +186,10 @@ pub struct ToastLayer {
     heights: Rc<RefCell<HashMap<u64, f32>>>,
     /// The last animated frame, `None` while nothing moves.
     last_frame: Option<Instant>,
+    /// When a toast last asked whether it still holds ([`Toast::checked_by`]).
+    checked: HashMap<ToastId, Instant>,
+    /// Asks every [`CHECK_EVERY`] while such a toast shows in the active window.
+    check_timer: Option<Task<()>>,
     _subscription: gpui::Subscription,
 }
 
@@ -201,6 +211,10 @@ impl ToastLayer {
         let pending = super::register(cx, window.window_handle(), me, fallback);
         let sub = cx.observe_window_activation(window, |this, window, cx| {
             this.window_active = window.is_window_active();
+            this.recheck(cx);
+            if this.window_active {
+                this.ask_checks(CHECK_GAP, cx);
+            }
             this.sync_pause(cx);
         });
         let mut this = Self {
@@ -215,6 +229,8 @@ impl ToastLayer {
             motion: HashMap::new(),
             heights: Rc::default(),
             last_frame: None,
+            checked: HashMap::new(),
+            check_timer: None,
             _subscription: sub,
         };
         let now = Instant::now();
@@ -239,6 +255,8 @@ impl ToastLayer {
     }
 
     pub(super) fn show(&mut self, id: ToastId, toast: Toast, cx: &mut Context<'_, Self>) {
+        // Whoever shows it just found out.
+        self.checked.insert(id, Instant::now());
         self.stack.push(id, toast, Instant::now());
         self.changed(cx);
     }
@@ -254,6 +272,60 @@ impl ToastLayer {
         if self.stack.contains(id) {
             self.stack.dismiss(id, Instant::now());
             self.changed(cx);
+        }
+    }
+
+    /// Dismiss the toast with `key`, if one shows here.
+    pub(super) fn dismiss_key(&mut self, key: &str, cx: &mut Context<'_, Self>) {
+        let shown = self.stack.entries().iter().find(|e| !e.leaving() && e.toast.key.as_deref() == Some(key)).map(|e| e.id);
+        if let Some(id) = shown {
+            self.dismiss(id, cx);
+        }
+    }
+
+    /// Dismiss the toasts that don't hold any more ([`Toast::while_true`]).
+    pub(super) fn recheck(&mut self, cx: &mut Context<'_, Self>) {
+        let stale: Vec<ToastId> = self.stack.entries().iter().filter(|e| !e.leaving() && !e.toast.still_true(cx)).map(|e| e.id).collect();
+        for id in stale {
+            self.dismiss(id, cx);
+        }
+    }
+
+    /// Ask the toasts that can ([`Toast::checked_by`]) and weren't asked for
+    /// `gap` whether they still hold; the ones that don't go away.
+    pub(super) fn ask_checks(&mut self, gap: Duration, cx: &mut Context<'_, Self>) {
+        let now = Instant::now();
+        let shown = self.stack.entries().iter().filter(|e| !e.leaving());
+        self.checked.retain(|id, _| shown.clone().any(|e| e.id == *id));
+        for e in shown {
+            let Some(check) = e.toast.check.clone() else { continue };
+            if self.checked.get(&e.id).is_some_and(|t| now.duration_since(*t) < gap) {
+                continue;
+            }
+            let id = e.id;
+            self.checked.insert(id, now);
+            cx.spawn(async move |this, cx| {
+                if !cx.background_executor().spawn(async move { (check.0)() }).await {
+                    let _ = this.update(cx, |this, cx| this.dismiss(id, cx));
+                }
+            })
+            .detach();
+        }
+    }
+
+    /// Keep asking while the user looks at a toast that can be overtaken.
+    fn sync_check_timer(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.window_active || !self.stack.entries().iter().any(|e| !e.leaving() && e.toast.check.is_some()) {
+            self.check_timer = None;
+        } else if self.check_timer.is_none() {
+            self.check_timer = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(CHECK_EVERY).await;
+                    if this.update(cx, |this, cx| this.ask_checks(CHECK_GAP, cx)).is_err() {
+                        return;
+                    }
+                }
+            }));
         }
     }
 
@@ -338,6 +410,7 @@ impl ToastLayer {
                 let _ = this.update(cx, |this, cx| this.changed(cx));
             })
         });
+        self.sync_check_timer(cx);
         cx.notify();
     }
 

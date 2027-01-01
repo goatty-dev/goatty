@@ -414,6 +414,13 @@ pub fn open_terminal_window(cx: &mut App, initial: Initial, initial_links: Vec<L
     open_terminal_window_with(cx, initial, None, initial_links, WindowLook::default(), false, false);
 }
 
+/// A window whose connect screen says why connecting for `plan` failed
+/// (`Workspace::open_failed_tab`).
+pub fn open_failed_window(cx: &mut App, plan: ConnectPlan, error: anyhow::Error) {
+    let pre = PrestartedWindow::failed(error);
+    open_terminal_window_with(cx, Initial::Connect(plan), Some(pre), Vec::new(), WindowLook::default(), false, false);
+}
+
 fn open_terminal_window_with(
     cx: &mut App,
     initial: Initial,

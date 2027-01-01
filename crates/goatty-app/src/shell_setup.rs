@@ -10,6 +10,8 @@
 //! A host without zsh, which goatty's shell runs on, gets a toast that says
 //! how to install it first, under the same rules.
 //! Showing it also tells the host, so the hint in new shells stays quiet.
+//! Both go away when the host has what was missing (installed on the
+//! Troubleshooting page, in another window, with `goatty-setup`).
 //!
 //! Only missing tools are offered. goatty's own copies that are older than
 //! the versions this goatty pins (after goatty or a host's goattyd was
@@ -115,7 +117,10 @@ pub async fn install(link: HostLink, mut progress: Progress, cx: &mut AsyncApp, 
         }
     }
     progress.finished = true;
-    cx.update(|cx| report(&progress, cx));
+    cx.update(|cx| {
+        report(&progress, cx);
+        toast::recheck(cx);
+    });
     progress
 }
 
@@ -207,8 +212,12 @@ fn show_requirement(link: HostLink, r: Requirement, cx: &mut App) {
         Some(c) => format!("{} Install it with: {c}", r.why),
         None => r.why.clone(),
     };
-    let dismiss_link = link.clone();
-    let mut t = Toast::warning(title).body(body).key(format!("shell.requirement:{}", link.label())).sticky();
+    let (dismiss_link, asked) = (link.clone(), link.clone());
+    let mut t = Toast::warning(title)
+        .body(body)
+        .key(format!("shell.requirement:{}", link.label()))
+        .sticky()
+        .checked_by(move || asked.shell_status().map_or(true, |s| !s.dismissed && s.requirement.is_some_and(|r| r.required)));
     if let Some(c) = r.command {
         t = t.action("Copy command", move |_, cx| {
             cx.write_to_clipboard(gpui::ClipboardItem::new_string(c.clone()));
@@ -235,15 +244,22 @@ fn show_offer(link: HostLink, status: &Status, cx: &mut App) {
         setup::size(bytes)
     );
     let action = "Install";
-    let (install_link, dismiss_link) = (link.clone(), link.clone());
+    let (install_link, dismiss_link, asked) = (link.clone(), link.clone(), link.clone());
+    let offered: Vec<String> = tools.iter().map(|t| t.id.clone()).collect();
     let t = Toast::info(title)
         .body(body)
         .key(toast_key(&link))
         .sticky()
+        .checked_by(move || asked.shell_status().map_or(true, |s| still_missing(&s, &offered)))
         .action(action, move |_, cx| start_install(install_link.clone(), tools.clone(), cx))
         .action("Not now", |_, _| {})
         .action("Don't ask again", move |_, cx| dismiss(dismiss_link.clone(), cx));
     toast::show(cx, t);
+}
+
+/// Whether offering `tools` (ids) still makes sense on a host with `status`.
+fn still_missing(status: &Status, tools: &[String]) -> bool {
+    status.should_offer() && status.offer().any(|t| tools.contains(&t.id))
 }
 
 /// "Don't ask again": the host remembers (no offer, no shell hint).
@@ -369,6 +385,7 @@ impl InstallTask {
                 if let Some(tid) = toast {
                     toast::update(cx, tid, finish_install_toast(link, &tools, only_updates, &snap));
                 }
+                toast::recheck(cx);
             });
         })
         .detach();
@@ -453,9 +470,8 @@ mod tests {
         assert_eq!(names(&["A", "B", "C", "D"]), "A, B and 2 more");
     }
 
-    #[test]
-    fn progress_reports_the_running_tool() {
-        let tool = |id: &str| Tool {
+    fn tool(id: &str) -> Tool {
+        Tool {
             id: id.into(),
             name: id.to_uppercase(),
             summary: String::new(),
@@ -466,7 +482,24 @@ mod tests {
             version: String::new(),
             unavailable: None,
             too_old: None,
-        };
+        }
+    }
+
+    #[test]
+    fn an_offer_holds_while_one_of_its_tools_is_missing() {
+        let offered = ["a".to_string(), "b".to_string()];
+        let mut s = Status { managed: true, tools: vec![tool("a"), tool("b"), tool("c")], ..Status::default() };
+        assert!(still_missing(&s, &offered));
+        s.tools[0].enabled = false;
+        assert!(still_missing(&s, &offered), "b still is");
+        s.tools.remove(1);
+        assert!(!still_missing(&s, &offered), "only one it didn't offer");
+        let dismissed = Status { managed: true, dismissed: true, tools: vec![tool("a")], ..Status::default() };
+        assert!(!still_missing(&dismissed, &offered));
+    }
+
+    #[test]
+    fn progress_reports_the_running_tool() {
         let (a, b) = (tool("a"), tool("b"));
         let mut p = Progress::new([&a, &b]);
         p.tools[0].2 = Step::Done;

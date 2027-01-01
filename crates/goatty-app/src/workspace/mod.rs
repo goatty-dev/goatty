@@ -585,6 +585,15 @@ pub struct PrestartedWindow {
 }
 
 impl PrestartedWindow {
+    /// For a window whose connection failed already (`error`): see
+    /// [`Workspace::open_failed_tab`].
+    pub fn failed(error: anyhow::Error) -> Self {
+        let reopen_key = reopen::new_key();
+        let (events_tx, events_rx) = flume::unbounded();
+        let join = saved::Join::new(reopen_key, Arc::new(sync::WindowSink(events_tx)));
+        Self { reopen_key, join, events_rx, preconnects: vec![Some(Preconnect::failed(error))] }
+    }
+
     /// Start background daemon connections for `initial` before GPUI starts.
     pub fn start(initial: &Initial) -> Option<Self> {
         match initial {
@@ -1093,8 +1102,12 @@ impl Workspace {
     // ---- focus and titles ---------------------------------------------------
 
     /// Focus the active tab's pane (or connect screen); onboarding, an open
-    /// palette, or list of recent notifications keeps the keyboard until it closes.
+    /// palette, or list of recent notifications keeps the keyboard until it
+    /// closes, and a question from ssh keeps it until it's answered.
     fn focus_active(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.ssh_ask.is_some() {
+            return;
+        }
         if let Some((welcome, _)) = &self.welcome {
             let handle = welcome.focus_handle(cx);
             if !handle.contains_focused(window, cx) {
@@ -1240,6 +1253,14 @@ impl Workspace {
     pub fn open_connect_tab(&mut self, plan: ConnectPlan, window: &mut Window, cx: &mut Context<'_, Self>) {
         let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
         self.open_connect_tab_at(plan, at, window, cx);
+    }
+
+    /// A tab whose connect screen says why `plan` failed (`error`, from an
+    /// attempt made already) and offers what can be done about it, without
+    /// trying, and asking for a password or host key, again.
+    pub fn open_failed_tab(&mut self, plan: ConnectPlan, error: anyhow::Error, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let at = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+        self.open_connect_tab_with_preconnect(plan, Some(Preconnect::failed(error)), at, window, cx);
     }
 
     /// [`Self::open_connect_tab`] at position `at`.
@@ -1745,7 +1766,9 @@ impl Workspace {
         let Some(pending) = std::iter::from_fn(|| self.ssh_asks.pop_front()).find(|p| !p.gone.load(Ordering::Acquire)) else {
             return;
         };
-        self.close_palette(window, cx);
+        // The palette stays (hidden while the question shows): the host just
+        // picked there may be the one asking, and closing it would drop the
+        // connection the answer is for.
         self.close_recent(window, cx);
         let dialog = cx.new(|cx| crate::askpass::Askpass::embedded(&pending.question, window, cx));
         let sub = cx.subscribe_in(&dialog, window, |this, _, ev: &crate::askpass::AskEvent, window, cx| {
@@ -4059,7 +4082,7 @@ impl Workspace {
     }
 
     fn toggle_palette(&mut self, _: &ToggleCommandPalette, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.palette.is_some() {
+        if self.palette.is_some() && self.ssh_ask.is_none() {
             self.close_palette(window, cx);
             return;
         }
@@ -4153,6 +4176,11 @@ impl Workspace {
     }
 
     fn open_palette(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // A question from ssh comes first (a hidden palette may be waiting
+        // for its answer, see `next_ssh_ask`).
+        if self.ssh_ask.is_some() {
+            return;
+        }
         self.close_recent(window, cx);
         self.snippets = None;
         let pane = self.focused_view().map(|v| {
@@ -5507,7 +5535,7 @@ impl Render for Workspace {
             .children(self.render_switcher(vertical, cx))
             .children(self.render_menu())
             .child(self.toasts.clone())
-            .when_some(self.palette.as_ref(), |d, (palette, _)| {
+            .when_some(self.palette.as_ref().filter(|_| self.ssh_ask.is_none()), |d, (palette, _)| {
                 d.child(div().absolute().top(px(48.)).left(px(panes_left)).right_0().px_4().flex().justify_center().child(palette.clone()))
             })
             .when_some(self.snippets.as_ref(), |d, (picker, _)| {

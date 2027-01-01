@@ -435,6 +435,25 @@ pub fn connect(cx: &mut App, host: &str) {
 /// same. Deferred, so it can be called while a workspace is being updated
 /// (the palette runs its commands from one).
 pub fn open(cx: &mut App, req: OpenRequest) {
+    open_or_say_why(cx, req, None);
+}
+
+/// Like [`open`], after the session picker tried to connect and couldn't
+/// (`error`). The connect screen says what's wrong right away: trying again
+/// would ask for the password or host key a second time. What connecting
+/// repairs by itself (an older goattyd) it does try.
+pub fn open_failed(cx: &mut App, req: OpenRequest, error: anyhow::Error) {
+    open_or_say_why(cx, req, (!repairs_itself(&error)).then_some(error));
+}
+
+/// Whether the connect screen may get past `error` without the user
+/// (`connect::open_remote`, `connect::open_local`).
+fn repairs_itself(error: &anyhow::Error) -> bool {
+    matches!(error.downcast_ref(), Some(goatty_client::RemoteProblem::Incompatible { .. }))
+        || error.downcast_ref::<goatty_client::local::LocalProblem>().is_some()
+}
+
+fn open_or_say_why(cx: &mut App, req: OpenRequest, error: Option<anyhow::Error>) {
     // Plain SSH only for a fresh session: restoring or reattaching means the
     // host's goattyd that listed them (even after the host was set to plain).
     let fresh = matches!(req.attach, AttachMode::New | AttachMode::Join(None));
@@ -454,7 +473,8 @@ pub fn open(cx: &mut App, req: OpenRequest) {
         run: None,
         cwd: None,
     };
-    open_plan(cx, plan, req.place);
+    // Plain SSH doesn't need the goattyd that couldn't be reached.
+    open_plan(cx, plan, req.place, error.filter(|_| !plain));
 }
 
 /// Run `argv` (Command Prompt, Windows PowerShell) in a new session of this
@@ -473,26 +493,34 @@ pub fn open_command(cx: &mut App, argv: Vec<String>, place: OpenIn) {
         run: Some(argv),
         cwd: None,
     };
-    open_plan(cx, plan, place);
+    open_plan(cx, plan, place, None);
 }
 
 /// Show `plan`'s connect screen in a tab of the last active terminal
-/// window (`place == OpenIn::Tab`), else in a new window.
-fn open_plan(cx: &mut App, plan: ConnectPlan, place: OpenIn) {
+/// window (`place == OpenIn::Tab`), else in a new window. `error`: it
+/// failed already, say so instead of connecting.
+fn open_plan(cx: &mut App, plan: ConnectPlan, place: OpenIn, error: Option<anyhow::Error>) {
     let window = cx.try_global::<LastWorkspace>().map(|w| w.0).filter(|_| place == OpenIn::Tab);
     cx.defer(move |cx| {
+        let mut error = error;
         if let Some(handle) = window {
             let opened = handle.update(cx, |root, window, cx| {
                 let Ok(ws) = root.downcast::<crate::workspace::Workspace>() else { return false };
                 window.activate_window();
-                ws.update(cx, |ws, cx| ws.open_connect_tab(plan.clone(), window, cx));
+                ws.update(cx, |ws, cx| match error.take() {
+                    Some(e) => ws.open_failed_tab(plan.clone(), e, window, cx),
+                    None => ws.open_connect_tab(plan.clone(), window, cx),
+                });
                 true
             });
             if matches!(opened, Ok(true)) {
                 return;
             }
         }
-        crate::app::open_terminal_window(cx, crate::app::Initial::Connect(plan), Vec::new());
+        match error {
+            Some(e) => crate::app::open_failed_window(cx, plan, e),
+            None => crate::app::open_terminal_window(cx, crate::app::Initial::Connect(plan), Vec::new()),
+        }
     });
 }
 
@@ -660,6 +688,17 @@ mod tests {
         assert_eq!(format_rtt(Duration::from_micros(420)), "0.4 ms");
         assert_eq!(format_rtt(Duration::from_micros(23_400)), "23 ms");
         assert_eq!(format_rtt(Duration::from_millis(1234)), "1.2 s");
+    }
+
+    /// A refused password or host key is shown, never asked for again.
+    #[test]
+    fn only_an_older_goattyd_is_tried_again() {
+        assert!(!repairs_itself(&anyhow::anyhow!("Host key verification failed.")));
+        assert!(!repairs_itself(&anyhow::anyhow!("me@box: Permission denied (publickey,password).").context("box")));
+        let platform = goatty_client::remote::Platform { os: "linux".into(), arch: "x86_64".into() };
+        assert!(!repairs_itself(&goatty_client::RemoteProblem::NotInstalled { host: "box".into(), platform }.into()));
+        let mismatch = goatty_client::VersionMismatch { daemon_protocol: Some(16), daemon_version: None, daemon_is_newer: false };
+        assert!(repairs_itself(&goatty_client::RemoteProblem::Incompatible { host: "box".into(), mismatch, probe: None }.into()));
     }
 
     #[test]
