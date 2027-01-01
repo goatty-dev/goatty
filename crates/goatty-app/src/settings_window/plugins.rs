@@ -37,6 +37,9 @@ use crate::ui::icons::Icon;
 use crate::ui::style::{Ui, radius, text};
 use crate::ui::text_input::{TextInput, TextInputEvent};
 
+/// The key of the "An update needs your review" toast.
+const REVIEW_TOAST: &str = "plugins.review";
+
 /// A `goatty://plugins/<id>[?version=<v>&registry=<name>]` link waiting for
 /// the host's catalog to load (#305).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -671,6 +674,9 @@ impl SettingsWindow {
                 Ok(c) => {
                     view.plugins.catalog = Some(c);
                     view.plugins.prune_reviews();
+                    if view.plugins.review_queue.is_empty() {
+                        toast::dismiss_key(cx, REVIEW_TOAST);
+                    }
                     view.plugins.error = None;
                     view.sync_plugin_inputs(cx);
                     if let Some(link) = view.plugins.pending_link.take() {
@@ -1283,9 +1289,14 @@ impl SettingsWindow {
                 "Check what changes before they install.",
             )
         };
-        let t = Toast::info(title).body(body).key("plugins.review").action("Review", move |_, cx| {
-            let _ = this.update(cx, |v, cx| v.open_queued_review(cx));
-        });
+        let window = this.clone();
+        // The reviews go with the window.
+        let t = Toast::info(title).body(body).key(REVIEW_TOAST).while_true(move |_| window.upgrade().is_some()).action(
+            "Review",
+            move |_, cx| {
+                let _ = this.update(cx, |v, cx| v.open_queued_review(cx));
+            },
+        );
         toast::show(cx, t);
     }
 
@@ -1312,6 +1323,7 @@ impl SettingsWindow {
 
     /// Show the first waiting review (the list's "Review" on waiting updates).
     pub fn open_queued_review(&mut self, cx: &mut Context<'_, Self>) {
+        toast::dismiss_key(cx, REVIEW_TOAST);
         if self.page != Page::Plugins {
             self.go(Page::Plugins, cx);
         }
@@ -1407,6 +1419,8 @@ impl SettingsWindow {
         cx: &mut Context<'_, Self>,
     ) {
         let first = ids.first().cloned();
+        // "2 plugin updates" may be settled with this.
+        toast::recheck(cx);
         // Installed or removed for every host that follows the shared config (#313).
         if result.is_ok()
             && self.scope == Some(super::scope::Scope::All)

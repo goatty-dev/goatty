@@ -1431,20 +1431,14 @@ impl Plugins<'_> {
             };
             let incompatible = m.compatible(GOATTY_VERSION, &target).err();
             let m = m.for_platform(&platform);
-            let update = snaps
-                .iter()
-                .find(|s| s.source.name == e.source)
-                .and_then(|s| s.index.latest(id))
-                .filter(|(v, _)| newer(v, &e.version))
-                .map(|(v, _)| v.to_owned())
-                .or_else(|| {
-                    // A personal plugin the shared config has other files of.
-                    (e.source == goatty_plugin::api::SHARED_SOURCE)
-                        .then(|| personal::staged(self.dirs, id, None).ok().flatten())
-                        .flatten()
-                        .filter(|c| c.files != e.files)
-                        .map(|c| c.manifest.version)
-                });
+            let update = self.update_for(snaps, id, e, &target, env_path).map(|(_, v, _)| v.to_owned()).or_else(|| {
+                // A personal plugin the shared config has other files of.
+                (e.source == goatty_plugin::api::SHARED_SOURCE)
+                    .then(|| personal::staged(self.dirs, id, None).ok().flatten())
+                    .flatten()
+                    .filter(|c| c.files != e.files)
+                    .map(|c| c.manifest.version)
+            });
             installed.push(Installed {
                 id: id.clone(),
                 version: e.version.clone(),
@@ -1646,10 +1640,10 @@ impl Plugins<'_> {
             return Vec::new();
         }
         let (snaps, _, _) = self.snapshots(false, refresh_stale);
+        let (target, path) = (current_target(), std::env::var("PATH").ok());
         let mut out = Vec::new();
         for (id, e) in lock.plugins.iter().filter(|(id, _)| builtins::get(id).is_none()) {
-            let Some(snap) = snaps.iter().find(|s| s.source.name == e.source) else { continue };
-            let Some((v, ver)) = snap.index.latest(id).filter(|(v, _)| newer(v, &e.version)) else { continue };
+            let Some((snap, v, ver)) = self.update_for(&snaps, id, e, &target, path.as_deref()) else { continue };
             let name = snap.index.plugins.get(id).map_or_else(|| id.clone(), |p| p.name.clone());
             out.push(Update {
                 id: id.clone(),
@@ -1660,6 +1654,22 @@ impl Plugins<'_> {
             });
         }
         out
+    }
+
+    /// The newer version of installed plugin `id` (`e`) in the registry it
+    /// came from. One that can't be installed here (it needs a newer goatty,
+    /// dropped this OS) is no update: nobody could act on it.
+    fn update_for<'s>(
+        &self,
+        snaps: &'s [Snapshot],
+        id: &str,
+        e: &lock::Entry,
+        target: &str,
+        env_path: Option<&str>,
+    ) -> Option<(&'s Snapshot, &'s str, &'s goatty_plugin::index::Version)> {
+        let snap = snaps.iter().find(|s| s.source.name == e.source)?;
+        let (v, ver) = snap.index.latest(id).filter(|(v, _)| newer(v, &e.version))?;
+        snapshot_incompatible(self.dirs, snap, id, v, ver, target, env_path).is_none().then_some((snap, v, ver))
     }
 }
 

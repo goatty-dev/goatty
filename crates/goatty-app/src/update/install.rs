@@ -15,10 +15,12 @@
 //! MSI (which stops goattyd: its sessions end) and starts goatty again.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, bail};
 use goatty_config::UpdateChannel;
 use goatty_plugin::fetch::{self, Fetch};
+use semver::Version;
 
 use super::release::{Asset, Release, arch};
 
@@ -135,6 +137,68 @@ pub fn own_exe() -> Option<PathBuf> {
         Some(p) => PathBuf::from(p),
         None => exe,
     })
+}
+
+/// What tells one build of the program file from the next, without reading it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl Stamp {
+    fn of(exe: &Path) -> Option<Self> {
+        let m = std::fs::metadata(exe).ok()?;
+        Some(Self { len: m.len(), modified: m.modified().ok() })
+    }
+}
+
+static STARTED_AS: std::sync::OnceLock<Option<Stamp>> = std::sync::OnceLock::new();
+
+/// Remember the program file this process was started from, for
+/// [`replaced_by`]. Call it soon after start, off the UI thread.
+pub fn remember_own_exe() {
+    STARTED_AS.get_or_init(|| own_exe().and_then(|exe| Stamp::of(&exe)));
+}
+
+/// The goatty installed over this one since it started (by a package
+/// manager, `goatty update` or another goatty): what the next start runs.
+/// `None` while it's the same version. Cheap as long as the file is the
+/// same; blocks for a moment when it isn't.
+pub fn replaced_by() -> Option<Version> {
+    static LAST: Mutex<LastLook> = Mutex::new(None);
+    replacement(&own_exe()?, STARTED_AS.get()?.as_ref()?, &LAST).filter(|v| *v != super::release::current())
+}
+
+/// The program file last looked at, and its version.
+type LastLook = Option<(Stamp, Version)>;
+
+/// The version of `exe` if it isn't the file it was (`started`) any more.
+fn replacement(exe: &Path, started: &Stamp, last: &Mutex<LastLook>) -> Option<Version> {
+    let now = Stamp::of(exe)?;
+    if now == *started {
+        return None;
+    }
+    let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((stamp, v)) = &*last
+        && *stamp == now
+    {
+        return Some(v.clone());
+    }
+    // Half installed it doesn't run yet: the next look asks again.
+    let v = version_of(exe)?;
+    *last = Some((now, v.clone()));
+    Some(v)
+}
+
+/// What `exe --version` says (`goatty 0.5.0`).
+fn version_of(exe: &Path) -> Option<Version> {
+    let out = std::process::Command::new(exe).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
+    parse_version_line(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_version_line(line: &str) -> Option<Version> {
+    Version::parse(line.trim().strip_prefix("goatty ")?).ok()
 }
 
 static DETECTED: std::sync::OnceLock<Install> = std::sync::OnceLock::new();
@@ -521,6 +585,45 @@ mod tests {
 
     fn env<'a>(exists: &'a dyn Fn(&Path) -> bool, owner: &'a dyn Fn(&Path) -> Option<Manager>) -> Env<'a> {
         Env { home: Some("/home/u".into()), local_app_data: Some(r"C:\Users\u\AppData\Local".into()), exists, owner }
+    }
+
+    #[test]
+    fn version_lines() {
+        assert_eq!(parse_version_line("goatty 0.4.8-rc.2\n"), Some(Version::parse("0.4.8-rc.2").unwrap()));
+        assert_eq!(parse_version_line("goatty: error while loading shared libraries"), None);
+        assert_eq!(parse_version_line(""), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn notices_a_goatty_installed_over_the_running_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("goatty");
+        // Like a package manager: a new file moved into place.
+        let put = |script: &str| {
+            let new = dir.path().join("new");
+            std::fs::write(&new, script).unwrap();
+            std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::rename(&new, &exe).unwrap();
+        };
+        put("#!/bin/sh\necho goatty 1.0.0\n");
+        let started = Stamp::of(&exe).unwrap();
+        let last = Mutex::new(None);
+        assert_eq!(replacement(&exe, &started, &last), None, "still the same file");
+        put("#!/bin/sh\nexit 127 # not complete yet\n");
+        assert_eq!(replacement(&exe, &started, &last), None, "can't say yet");
+        put("#!/bin/sh\necho goatty 1.10.0\n");
+        // A test forking meanwhile may hold the script open for writing (ETXTBSY).
+        let found = (0..50).find_map(|_| {
+            replacement(&exe, &started, &last).or_else(|| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            })
+        });
+        assert_eq!(found, Some(Version::new(1, 10, 0)));
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(replacement(&exe, &started, &last), None, "gone for a moment while it's replaced");
     }
 
     #[test]

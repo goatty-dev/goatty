@@ -8,8 +8,8 @@
 //! sync this host** (`ssh.hosts[].sync`, also on the Hosts page) or **Not
 //! now**. It asks once per change made here: the answer is kept with the
 //! setup's fingerprint (`goatty_config::sync_state`), so editing the setup
-//! here asks again, while a host whose setup was changed on purpose isn't
-//! nagged. Hosts that follow the shared config (carried over from the old
+//! here asks again (and takes back a question about the setup before), while
+//! a host whose setup was changed on purpose isn't nagged. Hosts that follow the shared config (carried over from the old
 //! `ssh.sync` choices, `ClientState`) are synced without asking whenever the
 //! setup here changed since their last sync, and a host
 //! goatty just installed goattyd on gets the setup with it (the install
@@ -49,6 +49,15 @@ static STATE_LOCK: Mutex<()> = Mutex::new(());
 
 fn toast_key(key: &str) -> String {
     format!("shell.sync:{key}")
+}
+
+/// Whether nobody answered yet whether to bring the setup with `fingerprint`
+/// to `key`, and this computer still has that setup. Reads files: off the UI
+/// thread.
+fn still_open(key: &str, fingerprint: &str) -> bool {
+    let answered = sync_state::state_file().map(|f| SyncState::load(&f)).unwrap_or_default().answered(key, fingerprint);
+    let decided = ClientState::file().map(|f| ClientState::load(&f)).unwrap_or_default().intent(key).is_some();
+    !answered && !decided && local_setup().map_or(true, |(_, now)| now == fingerprint)
 }
 
 /// What the host needs, and what the user said about this setup before.
@@ -229,10 +238,12 @@ fn show_offer(link: HostLink, key: String, plan: Plan, fingerprint: String, cx: 
     let (sync_args, always_args) =
         ((link.clone(), key.clone(), plan.clone(), fingerprint.clone()), (link.clone(), key.clone(), plan, fingerprint.clone()));
     let not_now_key = key.clone();
+    let (k, f) = (key.clone(), fingerprint.clone());
     let t = Toast::info(format!("Bring your shell setup to {}?", link.label()))
         .body(body)
         .key(toast_key(&key))
         .sticky()
+        .checked_by(move || still_open(&k, &f))
         .action("Sync", move |_, cx| {
             let (l, k, p, f) = sync_args.clone();
             start(l, k, p, f, cx);

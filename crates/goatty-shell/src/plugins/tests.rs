@@ -275,6 +275,34 @@ impl goatty_plugin::fetch::Fetch for CancelOnFetch {
     }
 }
 
+/// A newer version nobody can install here isn't told as an update (#95).
+#[test]
+fn an_update_this_host_cant_install_is_none() {
+    let w = world();
+    let p = w.plugins();
+    let settings = HostSettings::default();
+    let c = p.find("greet", None).unwrap();
+    let plan = p.plan(&c, &settings).unwrap();
+    p.install(&c, &plan.digest, &settings).unwrap();
+
+    let reg = w.tmp.path().join("registry");
+    let publish = |version: &str, compat: &str| {
+        let (old, new) = (reg.join("plugins/greet/0.1.0"), reg.join(format!("plugins/greet/{version}")));
+        std::fs::create_dir_all(new.join("zsh")).unwrap();
+        std::fs::copy(old.join("zsh/init.zsh"), new.join("zsh/init.zsh")).unwrap();
+        let text = std::fs::read_to_string(old.join("plugin.toml")).unwrap();
+        let text = text.replace("version = \"0.1.0\"", &format!("version = \"{version}\"")).replace("[zsh]", &format!("{compat}\n[zsh]"));
+        std::fs::write(new.join("plugin.toml"), text).unwrap();
+        super::registry::tests::publish(&reg, &ed25519_dalek::SigningKey::from_bytes(&[42; 32]));
+    };
+    publish("0.2.0", "");
+    assert_eq!(installed(&p.catalog(true, &settings))[0].update.as_deref(), Some("0.2.0"));
+    assert_eq!(p.updates(false).len(), 1);
+    publish("0.3.0", "[compat]\ngoatty = \">=999.0\"\n");
+    assert_eq!(installed(&p.catalog(true, &settings))[0].update, None, "it needs a newer goatty");
+    assert!(p.updates(false).is_empty());
+}
+
 #[test]
 fn update_replaces_version_and_packages() {
     let w = world();

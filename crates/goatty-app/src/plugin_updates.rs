@@ -10,7 +10,10 @@
 //! only. Each update is told once per run of the app. "Show" opens
 //! the Plugins page's Updates list (one click per update, or Update all;
 //! one that asks for new permissions or changes shell code opens its
-//! review first). Nothing is installed from the toast itself.
+//! review first). Nothing is installed from the toast itself. The toast asks
+//! the host again while it waits (its time only runs in the active window):
+//! once the updates are in, from the page, `goattyd plugin update` or the
+//! shared config, it goes away.
 //! `plugins.notify_updates` turns it off.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -155,7 +158,8 @@ fn not_synced(updates: Vec<Update>, pins: &BTreeMap<String, PluginPin>) -> Vec<U
 fn updates_toast(updates: &[Update], link: &HostLink) -> Toast {
     let label = link.label();
     let remote = link.remote_key().is_some();
-    let link = link.clone();
+    let (link, asked) = (link.clone(), link.clone());
+    let told = updates.to_vec();
     let n = updates.len();
     let mut title = if n == 1 { format!("{} {} is out", updates[0].name, updates[0].version) } else { format!("{n} plugin updates") };
     if remote {
@@ -169,12 +173,37 @@ fn updates_toast(updates: &[Update], link: &HostLink) -> Toast {
         .body(lines.join("\n"))
         .key("plugins.updates")
         .duration(Duration::from_secs(20))
+        .while_true(|cx| cx.try_global::<AppSettings>().is_none_or(|s| s.file.value.plugins.notify_updates))
+        .checked_by(move || match asked.plugin(Request::Updates) {
+            Ok(Reply::Updates { updates }) => any_left(&told, &updates),
+            _ => true,
+        })
         .action("Show", move |_, cx| settings_window::open_plugin_updates(cx, link.clone()))
+}
+
+/// Whether one of the updates `told` about is still one of the host's `updates`.
+fn any_left(told: &[Update], updates: &[Update]) -> bool {
+    told.iter().any(|t| updates.iter().any(|u| u.id == t.id && u.version == t.version))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_toast_holds_while_one_of_its_updates_waits() {
+        let u = |id: &str, v: &str| Update {
+            id: id.into(),
+            name: id.into(),
+            installed: "1.0.0".into(),
+            version: v.into(),
+            new_permissions: vec![],
+        };
+        let told = [u("eza", "1.1.0"), u("bat", "2.0.0")];
+        assert!(any_left(&told, &[u("bat", "2.0.0")]));
+        assert!(!any_left(&told, &[]), "all installed");
+        assert!(!any_left(&told, &[u("fd", "1.0.0"), u("bat", "3.0.0")]), "others are told about by the next check");
+    }
 
     #[test]
     fn updates_the_shared_config_brings_arent_news() {

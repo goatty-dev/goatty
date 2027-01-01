@@ -1384,21 +1384,24 @@ impl CommandPalette {
                     return;
                 }
                 // Typed into meanwhile: they're choosing, don't take over.
-                if connecting && this.query.is_empty() {
-                    let pick = match &result {
-                        Ok((conn, list, Some(workspaces))) => sole_choice(list, workspaces).map(|a| (a, Some(conn.clone()))),
-                        Ok((_, _, None)) => None,
-                        Err(_) => Some((AttachMode::New, None)),
-                    };
-                    if let Some((attach, conn)) = pick {
-                        let place = cx.global::<AppSettings>().client.ssh.open_in;
-                        hosts::open(cx, OpenRequest { host: host.clone(), attach, conn, place });
+                let take_over = connecting && this.query.is_empty();
+                let place = cx.global::<AppSettings>().client.ssh.open_in;
+                let sole = match &result {
+                    Ok((_, list, Some(workspaces))) if take_over => sole_choice(list, workspaces),
+                    _ => None,
+                };
+                match (result, sole) {
+                    (Err(e), _) if take_over => {
+                        hosts::open_failed(cx, OpenRequest { host, attach: AttachMode::New, conn: None, place }, e);
                         cx.emit(PaletteEvent::Dismissed);
                         return;
                     }
-                }
-                match result {
-                    Ok((conn, list, workspaces)) => {
+                    (Ok((conn, ..)), Some(attach)) => {
+                        hosts::open(cx, OpenRequest { host, attach, conn: Some(conn), place });
+                        cx.emit(PaletteEvent::Dismissed);
+                        return;
+                    }
+                    (Ok((conn, list, workspaces)), None) => {
                         this.status = if workspaces.is_none() {
                             Some(("Couldn't list the detached tabs; their sessions are listed one by one.".into(), false))
                         } else {
@@ -1409,7 +1412,7 @@ impl CommandPalette {
                         this.workspaces = workspaces.unwrap_or_default();
                         this.conn = Some(conn);
                     }
-                    Err(e) => {
+                    (Err(e), _) => {
                         let first = format!("{e:#}").lines().next().unwrap_or_default().to_string();
                         let msg = format!("Couldn't list the sessions: {first}. A new session shows what goatty can do about it.");
                         this.status = Some((msg.into(), false));

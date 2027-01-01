@@ -450,6 +450,11 @@ impl Preconnect {
         Self { view_id, rx: Some(rx) }
     }
 
+    /// An attempt that failed already.
+    pub(crate) fn failed(error: anyhow::Error) -> Self {
+        Self::from_result(None, PreconnectResult { outcome: Err(error), restarted: None })
+    }
+
     /// Take the result if it has already finished (non-blocking).
     pub fn try_take(&mut self) -> Option<PreconnectResult> {
         let res = self.rx.as_ref()?.try_recv().ok()?;
