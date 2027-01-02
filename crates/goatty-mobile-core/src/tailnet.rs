@@ -67,6 +67,13 @@ pub(crate) enum DialError {
     OtherNetwork,
     #[error("Something else answers at the host's address. Is the phone in the same Wi-Fi as the host?")]
     SomeoneElse,
+    /// The system says there's no way, though it's the same network: the host
+    /// is gone, or iOS doesn't let the app in. It looks the same.
+    #[error("{0} isn't reached in this network. Is it on, and is Local Network on for goatty in the phone's settings?")]
+    NoWay(String),
+    /// Neither over Tailscale nor in the host's own network.
+    #[error("{tunnel} {}", .near.as_well())]
+    Both { tunnel: Box<DialError>, near: Box<DialError> },
 }
 
 /// The ways that were tried one after the other for one connection.
@@ -102,7 +109,42 @@ pub(crate) struct Dialer {
 impl DialError {
     /// Turning Tailscale on fixes it.
     pub fn is_off(&self) -> bool {
-        matches!(self, DialError::Off)
+        match self {
+            DialError::Off => true,
+            DialError::Both { tunnel, .. } => tunnel.is_off(),
+            _ => false,
+        }
+    }
+
+    /// Why it wasn't the host's own network, said after what's wrong with
+    /// Tailscale.
+    fn as_well(&self) -> String {
+        match self {
+            DialError::OtherNetwork => "The phone isn't in the host's own network either.".into(),
+            DialError::NoAnswer(at) => format!("In this network, {at} doesn't answer either."),
+            DialError::SomeoneElse => "In this network, something else answers at the host's address.".into(),
+            other => other.to_string(),
+        }
+    }
+
+    /// Both ways were tried. `tunnel`: what was wrong with Tailscale, if it was
+    /// tried at all.
+    fn and(tunnel: Option<Self>, near: Self) -> Self {
+        match tunnel {
+            Some(tunnel) => DialError::Both { tunnel: tunnel.into(), near: near.into() },
+            None => near,
+        }
+    }
+}
+
+/// What a connection that failed in the same network says about `address`.
+/// iOS turns connections down at once until the user lets the app into the
+/// local network, as if nothing led there.
+fn near_trouble(e: &anyhow::Error, address: String, ios: bool) -> DialError {
+    let kind = e.downcast_ref::<std::io::Error>().map(std::io::Error::kind);
+    match kind {
+        Some(std::io::ErrorKind::HostUnreachable) if ios => DialError::NoWay(address),
+        _ => DialError::NoAnswer(address),
     }
 }
 
@@ -198,7 +240,7 @@ impl Dialer {
         // Private addresses are the same everywhere: it says nothing about
         // the host.
         if round.lan && stranger() {
-            let why = round.tunnel.clone().unwrap_or(DialError::SomeoneElse);
+            let why = DialError::and(round.tunnel.clone(), DialError::SomeoneElse);
             *self.trouble.lock() = Some(why.clone());
             return explain(&why.into());
         }
@@ -211,7 +253,7 @@ impl Dialer {
         let network = self.platform.lan_way(address.clone()).ok_or(DialError::OtherNetwork)?;
         near(network, SocketAddr::new(ip, port), timeout.min(NEAR)).map_err(|e| {
             log::info!("{ip}: {e:#}");
-            DialError::NoAnswer(address)
+            near_trouble(&e, address, cfg!(target_os = "ios"))
         })
     }
 
@@ -262,15 +304,15 @@ impl TailnetDialer for Dialer {
         }
         let near = is_near(target);
         let r = if near { self.connect_near(target, timeout) } else { self.connect(target, timeout) };
-        // Tailscale comes first. What's wrong with it is worth more than that
-        // the host isn't around.
+        // Tailscale comes first. What was wrong with it is said too: either
+        // way would do.
         let r = {
             let mut round = self.round.lock();
             if !near {
                 round.tunnel = r.as_ref().err().cloned();
             }
             round.lan = near;
-            r.map_err(|e| round.tunnel.clone().filter(|_| near).unwrap_or(e))
+            r.map_err(|e| DialError::and(round.tunnel.clone().filter(|_| near), e))
         };
         *self.trouble.lock() = r.as_ref().err().cloned();
         *self.reached.lock() = r.is_ok().then(Instant::now);
@@ -429,10 +471,7 @@ impl From<KnownHost> for TailnetPeer {
 /// What to say about a failed connection without SSH, if it's about that.
 pub(crate) fn explain(e: &anyhow::Error) -> Option<(String, FailureKind)> {
     if let Some(d) = e.downcast_ref::<DialError>() {
-        let kind = match d {
-            DialError::Off => FailureKind::Tailscale,
-            _ => FailureKind::Network,
-        };
+        let kind = if d.is_off() { FailureKind::Tailscale } else { FailureKind::Network };
         return Some((d.to_string(), kind));
     }
     if let Some(m) = e.downcast_ref::<VersionMismatch>() {
@@ -473,8 +512,13 @@ pub(crate) fn stopped_encrypting(e: &anyhow::Error) -> bool {
 }
 
 fn core_error(e: anyhow::Error) -> CoreError {
+    match e.downcast_ref::<DialError>() {
+        Some(DialError::Off) => return CoreError::TailscaleOff { near: None },
+        Some(DialError::Both { tunnel, near }) if tunnel.is_off() => return CoreError::TailscaleOff { near: Some(near.as_well()) },
+        Some(d) => return CoreError::NotReached { why: d.to_string() },
+        None => {}
+    }
     match explain(&e) {
-        Some((_, FailureKind::Tailscale)) if e.downcast_ref().is_some_and(|d| matches!(d, DialError::Off)) => CoreError::TailscaleOff,
         Some((why, _)) => CoreError::Failed { why },
         None => CoreError::failed(e),
     }
@@ -1119,7 +1163,32 @@ mod tests {
         let refused = GatewayError::Refused { code: Refusal::NotPaired, reason: "x".into() };
         assert_eq!(kind(refused.into()), Some(FailureKind::NotPaired));
         assert_eq!(kind(anyhow::anyhow!("x")), None);
-        assert!(matches!(core_error(DialError::Off.into()), CoreError::TailscaleOff));
+        assert!(matches!(core_error(DialError::Off.into()), CoreError::TailscaleOff { near: None }));
+    }
+
+    #[test]
+    fn both_ways_are_told() {
+        let off = || DialError::and(Some(DialError::Off), DialError::OtherNetwork);
+        assert_eq!(off().to_string(), "Tailscale is off on this phone. The phone isn't in the host's own network either.");
+        // Turning Tailscale on still helps.
+        assert!(off().is_off() && matches!(explain(&off().into()), Some((_, FailureKind::Tailscale))));
+        let CoreError::TailscaleOff { near: Some(near) } = core_error(off().into()) else { panic!() };
+        assert_eq!(near, "The phone isn't in the host's own network either.");
+        let elsewhere = DialError::and(Some(DialError::Elsewhere), DialError::NoAnswer("192.168.1.5".into()));
+        let CoreError::NotReached { why } = core_error(elsewhere.into()) else { panic!() };
+        assert!(why.contains("Tailscale is on") && why.ends_with("In this network, 192.168.1.5 doesn't answer either."), "{why}");
+        // One that only has its own network has nothing to say about Tailscale.
+        let CoreError::NotReached { why } = core_error(DialError::and(None, DialError::OtherNetwork).into()) else { panic!() };
+        assert!(!why.contains("Tailscale"), "{why}");
+    }
+
+    #[test]
+    fn ios_may_keep_the_app_out_of_the_network() {
+        let no_way = || anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::HostUnreachable));
+        assert!(near_trouble(&no_way(), "10.0.0.2".into(), true).to_string().contains("Local Network"));
+        assert!(!near_trouble(&no_way(), "10.0.0.2".into(), false).to_string().contains("Local Network"));
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused).into();
+        assert!(matches!(near_trouble(&refused, "10.0.0.2".into(), true), DialError::NoAnswer(_)));
     }
 
     fn known(dns: &str, lan: &str) -> TailnetPeer {

@@ -80,7 +80,8 @@ extension Error {
         let e: Error = self
         return switch e {
         case CoreError.NotConnected: "This host isn't connected."
-        case CoreError.TailscaleOff: "Tailscale is off on this phone."
+        case CoreError.TailscaleOff(let near): ["Tailscale is off on this phone.", near].compactMap { $0 }.joined(separator: " ")
+        case CoreError.NotReached(let why): why
         case CoreError.Failed(let why): why
         case KeyError.Failed(let why): why
         case KeyError.Duplicate(let name): "You already have this key. It's called \(name)."

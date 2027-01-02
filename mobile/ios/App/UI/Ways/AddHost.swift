@@ -115,6 +115,18 @@ private func isOff(_ error: Error?) -> Bool {
     return false
 }
 
+/// Why the host wasn't reached in its own network either, if Tailscale is off and that was tried too.
+private func nearby(_ error: Error?) -> String? {
+    if let e = error as? CoreError, case .TailscaleOff(let near) = e { return near }
+    return nil
+}
+
+/// The host's own network was tried and didn't lead to it.
+private func isLost(_ error: Error?) -> Bool {
+    if let e = error as? CoreError, case .NotReached = e { return true }
+    return nearby(error) != nil
+}
+
 /// Over whatever is on screen: whether to pair with the host of a code.
 struct PairQuestion: View {
     let state: AppState
@@ -139,6 +151,7 @@ private struct PairAsk: View {
     var body: some View {
         PairDialog(found: code, busy: busy, failed: failed, onPair: { pair() }, onTailscale: { openTailscale() }, onDismiss: { state.code = nil })
             .modifier(TailscaleBack(state: state, waiting: isOff(failed), onBack: { pair() }))
+            .modifier(AppBack(waiting: isLost(failed), onBack: { pair() }))
             .onAppear {
                 if code.now {
                     // Not a second time, should it appear again.
@@ -211,7 +224,8 @@ struct PairDialog: View {
         if isOff(failed) {
             let has = hasTailscale
             BodyText(has ? "Tailscale is off on this phone. Pairing goes on by itself once it's on." : "Tailscale isn't on this phone. Install it and sign in as on the computer.", goatty.warningTone.front)
-            if !found.local { BodyText("On the computer, choose Allow local network below the code and scan it again, and it works in the same Wi-Fi too.") }
+            if let near = nearby(failed) { BodyText("\(near) In the same Wi-Fi as the computer, pairing works without Tailscale too.") }
+            if !found.local { BodyText("On the computer, choose Allow local network next to the code and scan it again, and it works in the same Wi-Fi too.") }
             QuietButton(has ? "Open Tailscale" : "Get Tailscale", .externalLink, action: onTailscale)
         } else if let failed {
             BodyText(failed.words, goatty.dangerTone.front)
@@ -263,6 +277,7 @@ struct PairScreen: View {
             onTailscale: { openTailscale() }, onBack: { state.back() }
         )
         .modifier(TailscaleBack(state: state, waiting: isOff(failed), onBack: { start() }))
+        .modifier(AppBack(waiting: isLost(failed), onBack: { start() }))
         // Nothing is left to enter.
         .task {
             if !known.isEmpty && !here.started {
@@ -398,6 +413,19 @@ struct Digits: View {
             BodyText(below, goatty.muted.c, align: .center)
         }
         .frame(maxWidth: .infinity).padding(.vertical, 28)
+    }
+}
+
+/// Tries again when one comes back to the app, while `waiting` for a way to the host. The first try in a network makes
+/// iOS ask whether the app may use it, and fails before one could answer. It's as useful after a look at the settings.
+private struct AppBack: ViewModifier {
+    let waiting: Bool
+    let onBack: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            if waiting { onBack() }
+        }
     }
 }
 

@@ -64,8 +64,16 @@ pub enum CoreError {
     NotConnected,
     #[error("cancelled")]
     Cancelled,
-    #[error("Tailscale is off on this phone.")]
-    TailscaleOff,
+    #[error("Tailscale is off on this phone.{}", .near.as_ref().map(|n| format!(" {n}")).unwrap_or_default())]
+    TailscaleOff {
+        /// Why the host wasn't reached in its own network either, if that was
+        /// tried.
+        near: Option<String>,
+    },
+    /// No way led to the host. Trying again may help, pairing included: it
+    /// never heard of this phone.
+    #[error("{why}")]
+    NotReached { why: String },
     #[error("{why}")]
     Failed { why: String },
 }

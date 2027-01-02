@@ -890,7 +890,7 @@ impl HostConn {
                 let (mut phase, platform) = explain(&e);
                 let key = e.downcast_ref().and_then(WrongKey::of).and_then(|k| self.whose(k));
                 if matches!(phase, Phase::Failed { kind: FailureKind::Network, .. }) && self.needs_tailscale() {
-                    phase = Phase::Failed { why: CoreError::TailscaleOff.to_string(), kind: FailureKind::Tailscale };
+                    phase = Phase::Failed { why: CoreError::TailscaleOff { near: None }.to_string(), kind: FailureKind::Tailscale };
                 }
                 self.update(attempt, |s| {
                     s.phase = phase;

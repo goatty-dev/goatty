@@ -176,6 +176,18 @@ impl NetPage {
         }
     }
 
+    /// As if "Pair a phone" was clicked on the host that says `s`.
+    #[cfg(all(test, feature = "ui-snapshots", target_os = "linux"))]
+    pub(super) fn show_phone_code(&mut self, mut s: NetStatus) {
+        let token = format!("{}{}", goatty_net::pairing::PAIR_TOKEN_PREFIX, "A".repeat(250));
+        self.qr = Qr::new(&token).map(|qr| (token.clone(), qr));
+        if let Some(w) = &mut s.pairing {
+            w.token = Some(token);
+        }
+        self.pairs = Pairs::Phone;
+        self.status = Some(s);
+    }
+
     /// Forget what was shown (another host).
     pub fn reset(&mut self) {
         self.status = None;
@@ -952,6 +964,20 @@ impl SettingsWindow {
             .child(step(ui, "2", with_bold(ui, "Tap ", "Scan a code", " (under Add a host).")))
             .child(step(ui, "3", "Point the camera at this code. That's all."))
             .child(kit::hint(ui, reached))
+            // Said where one looks while scanning: without it, a phone that
+            // has no Tailscale can't use the code at all.
+            .when(!lan, |d| {
+                d.child(kit::hint(ui, "No Tailscale on it? Allow the local network, and the code works in the same Wi-Fi too.")).child(
+                    div().flex().child(button_with(
+                        "net-phone-lan",
+                        Some(Icon::Globe),
+                        "Allow local network",
+                        ButtonKind::Normal,
+                        ui,
+                        self.act(cx, |v, cx| v.net_do(vec![Request::EnableLan { port: None }], cx)),
+                    )),
+                )
+            })
             .child(kit::hint(ui, format!("The code works once, for {} more.", mm_ss(w.secs_left))));
         sec = sec.child(
             div()
@@ -963,22 +989,7 @@ impl SettingsWindow {
                 .child(qr.show("net-phone-qr", "QR code to scan with goatty on your phone", QR_WIDTH))
                 .child(steps),
         );
-        if !lan {
-            sec = sec.child(
-                row(ui, "No Tailscale on the phone?")
-                    .icon(Icon::Globe)
-                    .desc(format!("Let devices on your local network find and pair with {here} too, end-to-end encrypted"))
-                    .disabled(self.net.busy)
-                    .control(button_with(
-                        "net-phone-lan",
-                        None,
-                        "Allow local network",
-                        ButtonKind::Normal,
-                        ui,
-                        self.act(cx, |v, cx| v.net_do(vec![Request::EnableLan { port: None }], cx)),
-                    )),
-            );
-        } else if let Some(sc) = &w.short_code {
+        if let Some(sc) = w.short_code.as_ref().filter(|_| lan) {
             sec = sec.child(
                 row(ui, "Can't scan it?")
                     .icon(Icon::KeyRound)

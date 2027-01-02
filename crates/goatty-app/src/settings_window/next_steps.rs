@@ -772,13 +772,23 @@ mod snapshots {
         let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery");
         std::fs::create_dir_all(&out).unwrap();
         let pi = HostRef::Tailnet { dns: "pi.ts.net".into(), name: "pi".into() };
-        for (width, shot) in [(1000., "dialog"), (1000., "device"), (760., "panel")] {
+        for (width, shot) in [(1000., "dialog"), (1000., "device"), (760., "panel"), (760., "phone")] {
             let w = cx.open_window(size(px(width), px(820.)), |window, cx| cx.new(|cx| SettingsWindow::new(window, cx))).unwrap();
             cx.update(|cx| {
                 w.update(cx, |v, _, _| {
                     v.page = Page::Network;
                     let mut s = status(false, vec![device("me", 1)]);
                     s.access = Some(goatty_net::api::Access { device: Some("me".into()), share: false, setup: true });
+                    if shot == "phone" {
+                        // Only Tailscale leads here: the local network is offered.
+                        v.net.show_phone_code(goatty_net::api::NetStatus {
+                            lan_available: false,
+                            lan_listening: false,
+                            route: goatty_net::api::RouteStatus::Active,
+                            ..status(true, vec![])
+                        });
+                        return;
+                    }
                     v.net.status = Some(s.clone());
                     let facts = Facts { there: Some(s.clone()), here: Some(s), me: Some("me".into()), ..Default::default() };
                     let about = match shot {

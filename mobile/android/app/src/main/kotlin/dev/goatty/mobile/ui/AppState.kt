@@ -126,7 +126,8 @@ val PLACES = listOf(Screen.Home, Screen.Hosts, Screen.Settings)
 /** What went wrong, in the words of whoever knows. */
 fun Throwable.words(): String = when (this) {
     is CoreException.NotConnected -> "This host isn't connected."
-    is CoreException.TailscaleOff -> "Tailscale is off on this phone."
+    is CoreException.TailscaleOff -> listOfNotNull("Tailscale is off on this phone.", near).joinToString(" ")
+    is CoreException.NotReached -> why
     is CoreException.Failed -> why
     is KeyException.Failed -> why
     is KeyException.Duplicate -> "You already have this key. It's called $name."

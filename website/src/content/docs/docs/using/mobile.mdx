@@ -52,11 +52,13 @@ The fastest way to connect is a QR code — no IP addresses or SSH keys to type.
    goattyd net pair --lan --qr    # local Wi-Fi, no Tailscale needed
    ```
 
-   If the computer was shared over Tailscale only, its code needs Tailscale on the phone too. Choose **Allow local network** below the code (or add `--lan`), and the code works in the same Wi-Fi as well.
+   If the computer was shared over Tailscale only, its code needs Tailscale on the phone too. Choose **Allow local network** next to the code (or add `--lan`), and the code works in the same Wi-Fi as well.
 
 2. **Scan it on your phone.**
 
    In the goatty app, tap **Scan a code** and point the camera at the screen. Your phone pairs right away.
+
+   On an iPhone or iPad, allow goatty to use the local network when iOS asks. The app tries Tailscale first, then the local network, and if neither works it tells you what went wrong with both.
 </Steps>
 
 **Same Wi-Fi vs. away from home:** on the same network, pairing works on its own with end-to-end encryption — no SSH or Tailscale needed. To connect **from anywhere**, install the Tailscale app on both your computer and your phone, signed in to the same Tailscale network.
