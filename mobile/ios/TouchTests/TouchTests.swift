@@ -100,6 +100,16 @@ final class TouchTests: XCTestCase {
         XCTAssertFalse(left.contains("one two three f"), "what came from the history goes as well: \(left)")
     }
 
+    /// The overview of the tabs has nothing to type into.
+    func testTheKeyboardGoesWithTheTerminal() {
+        openKeyboard()
+        app.typeText("ls")
+        starting("Workspace").tap()
+        XCTAssertTrue(app.staticTexts["Detached"].firstMatch.waitForExistence(timeout: 5))
+        gone(app.keyboards.firstMatch, "no keyboard over the tabs")
+        shoot("overview")
+    }
+
     func testScrolling() {
         openKeyboard()
         for _ in 0..<9 { app.typeText("help\n") }
@@ -342,8 +352,10 @@ final class TabletTests: XCTestCase {
             XCUIDevice.shared.orientation = side
             sleep(2)
             let name = side == .portrait ? "upright" : "side"
-            if key("All tabs").exists { key("All tabs").tap() }
-            while !key("Hosts").isHittable {
+            openKeyboard()
+            starting("Workspace").tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "no keyboard over the tabs")
+            for _ in 0..<4 where !key("Hosts").isHittable {
                 at(0.001, 0.5).press(forDuration: 0.02, thenDragTo: at(0.9, 0.5))
                 sleep(1)
             }
