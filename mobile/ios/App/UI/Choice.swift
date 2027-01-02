@@ -226,6 +226,17 @@ private struct BottomSheet<Inside: View>: ViewModifier {
     }
 }
 
+/// What a menu stands on. Since iOS 26 that's the system's glass: a color gets
+/// other corners there than the menu around it, and lies in it like a pill.
+private struct MenuBack: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26, *) { content } else { content.presentationBackground(goatty.menu.c) }
+    }
+}
+
+/// The corners of a menu's rows, which follow those of the menu.
+private var menuRow: CGFloat { if #available(iOS 26, *) { Round.large } else { Round.medium } }
+
 private struct AfterMenuKey: EnvironmentKey { static let defaultValue: ((@escaping () -> Void) -> Void)? = nil }
 private extension EnvironmentValues {
     var afterMenu: ((@escaping () -> Void) -> Void)? {
@@ -243,7 +254,7 @@ private struct Dropdown<Items: View>: ViewModifier {
         content.popover(isPresented: $open) {
             ScrollView { VStack(alignment: .leading, spacing: 0) { items() }.padding(6).frame(minWidth: 220, maxWidth: 400) }
                 .scrollBounceBehavior(.basedOnSize).fixedSize(horizontal: true, vertical: false)
-                .presentationCompactAdaptation(.popover).presentationBackground(goatty.menu.c).environment(\.inGroup, false)
+                .presentationCompactAdaptation(.popover).modifier(MenuBack()).environment(\.inGroup, false)
                 .environment(\.afterMenu) { then in
                     after = then
                     open = false
@@ -287,7 +298,7 @@ struct MenuItem: View {
             }
             .padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 48).contentShape(.rect)
         }
-        .buttonStyle(Pressed(radius: Round.medium)).disabled(!enabled).hoverEffect(.highlight)
+        .buttonStyle(Pressed(radius: menuRow)).disabled(!enabled).hoverEffect(.highlight)
     }
 }
 
@@ -381,7 +392,7 @@ private struct ChoiceSheet<T: Equatable>: ViewModifier {
                     // Of a long list the part with the current one.
                     .onAppear { if let i = options.firstIndex(where: { $0.value == chosen }) { all.scrollTo(i, anchor: .center) } }
                 }
-                .presentationBackground(goatty.menu.c).environment(\.inGroup, false)
+                .modifier(MenuBack()).environment(\.inGroup, false)
             }
         } else {
             content.bottom($open) { leave in

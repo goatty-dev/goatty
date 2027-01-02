@@ -238,10 +238,10 @@ private struct Editing: UIViewRepresentable {
     final class Both: UIView {
         let writer = Writer()
         let secret = UITextField()
-        private var hidden: Bool
+        private var secretly: Bool
 
         init(_ hidden: Bool) {
-            self.hidden = hidden
+            secretly = hidden
             super.init(frame: .zero)
             for v in [writer, secret] {
                 v.frame = bounds
@@ -254,8 +254,8 @@ private struct Editing: UIViewRepresentable {
         required init?(coder: NSCoder) { fatalError() }
 
         func show(_ hidden: Bool) {
-            guard hidden != self.hidden else { return }
-            self.hidden = hidden
+            guard hidden != secretly else { return }
+            secretly = hidden
             let (old, new): (UIView, UIView) = hidden ? (writer, secret) : (secret, writer)
             new.isHidden = false
             new.becomeFirstResponder()
@@ -265,7 +265,7 @@ private struct Editing: UIViewRepresentable {
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if window != nil { DispatchQueue.main.async { (self.hidden ? self.secret : self.writer).becomeFirstResponder() } }
+            if window != nil { DispatchQueue.main.async { (self.secretly ? self.secret : self.writer).becomeFirstResponder() } }
         }
     }
 
