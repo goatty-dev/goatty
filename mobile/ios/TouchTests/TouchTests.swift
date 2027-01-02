@@ -104,7 +104,8 @@ final class TouchTests: XCTestCase {
     func testTheKeyboardGoesWithTheTerminal() {
         openKeyboard()
         app.typeText("ls")
-        starting("Workspace").tap()
+        // Not one of the buttons on the page below.
+        starting("Workspace Weather").tap()
         XCTAssertTrue(app.staticTexts["Detached"].firstMatch.waitForExistence(timeout: 5))
         gone(app.keyboards.firstMatch, "no keyboard over the tabs")
         shoot("overview")
@@ -353,7 +354,8 @@ final class TabletTests: XCTestCase {
             sleep(2)
             let name = side == .portrait ? "upright" : "side"
             openKeyboard()
-            starting("Workspace").tap()
+            // Not one of the buttons on the page below.
+            starting("Workspace Weather").tap()
             XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "no keyboard over the tabs")
             for _ in 0..<4 where !key("Hosts").isHittable {
                 at(0.001, 0.5).press(forDuration: 0.02, thenDragTo: at(0.9, 0.5))
