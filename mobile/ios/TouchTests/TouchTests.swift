@@ -1,5 +1,15 @@
 import XCTest
 
+/// Taps the demo's notice away. It also goes by itself after a while, maybe right now: a tap on the button would fail then.
+@MainActor private func dismissNotice(_ app: XCUIApplication) {
+    let button = app.buttons["Dismiss"].firstMatch
+    guard button.waitForExistence(timeout: 8) else { return }
+    sleep(1) // It slides in.
+    guard let at = try? button.snapshot().frame else { return }
+    app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.midX, dy: at.midY)).tap()
+    XCTAssertTrue(button.waitForNonExistence(timeout: 25), "the notice goes")
+}
+
 /// Real fingers on the real app, with the host that lives inside it.
 @MainActor
 final class TouchTests: XCTestCase {
@@ -17,8 +27,7 @@ final class TouchTests: XCTestCase {
         }
         XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 20), app.debugDescription)
         // The demo's agent asks for something, over the first lines.
-        let notice = app.buttons["Dismiss"].firstMatch
-        if notice.waitForExistence(timeout: 8) { notice.tap() }
+        dismissNotice(app)
     }
 
     override func tearDown() async throws {
@@ -252,8 +261,7 @@ final class TabletTests: XCTestCase {
             sleep(1)
         }
         XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 20), app.debugDescription)
-        let notice = app.buttons["Dismiss"].firstMatch
-        if notice.waitForExistence(timeout: 8) { notice.tap() }
+        dismissNotice(app)
     }
 
     override func tearDown() async throws { XCUIDevice.shared.orientation = .portrait }
@@ -344,8 +352,11 @@ final class TabletTests: XCTestCase {
         key("Find").tap()
         shoot("output")
         // From one edge to the other, not a column in the middle.
-        XCTAssertLessThan(app.buttons["Back"].firstMatch.frame.minX, 40)
-        XCTAssertGreaterThan(app.buttons["More"].firstMatch.frame.maxX, app.frame.width - 40)
+        // (The pages it covers have a "Back" and a "More" too.)
+        let title = app.staticTexts["Output"].firstMatch.frame
+        XCTAssertLessThan(title.minX, 150)
+        let more = app.buttons.matching(identifier: "More").allElementsBoundByIndex.map(\.frame)
+        XCTAssertTrue(more.contains { $0.maxX > app.frame.width - 40 }, "\(more)")
     }
 
     func testMovingBetweenPlaces() {
