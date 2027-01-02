@@ -403,6 +403,8 @@ class TerminalView(context: Context) : View(context) {
         val s = scale(m)
         followCursor(m, s)
         canvas.save()
+        // The rows above the first one are drawn for scrolling. None of them looks out at the top.
+        canvas.clipRect(0f, padding, width.toFloat(), height.toFloat())
         canvas.translate(originX(m), originY(m))
         if (s != 1f) canvas.scale(s, s)
         painter.draw(canvas, list)

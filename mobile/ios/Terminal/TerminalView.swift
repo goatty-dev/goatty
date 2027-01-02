@@ -517,6 +517,8 @@ final class TerminalView: UIView {
         drawCursor(m)
         drawPending(m)
         painter.from(0, 0)
+        // The rows above the first one are drawn for scrolling. None of them looks out at the top.
+        painter.rect(0, 0, wide, padding, list.background)
         if !still, let atlas = painter.atlas { touch.draw(painter, atlas) }
         if !list.connected { painter.rect(0, 0, wide, high, fade(list.background, 0.45)) }
         stats.drawn(CACurrentMediaTime() - start)

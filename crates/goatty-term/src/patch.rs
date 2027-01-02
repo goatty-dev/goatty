@@ -22,6 +22,7 @@ use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::Ordering;
 
 use rio_vt::ansi::CursorShape;
 use rio_vt::crosswords::grid::row::SemanticPrompt;
@@ -29,7 +30,7 @@ use rio_vt::crosswords::pos::{Column, Line, Pos};
 use rio_vt::crosswords::style::Style;
 
 use crate::history::TopLineCause;
-use crate::snapshot::{ShellInfo, write_kitty_flags, write_modes, write_row, write_shell_state};
+use crate::snapshot::{ShellInfo, write_cleared, write_kitty_flags, write_modes, write_row, write_shell_state};
 use crate::terminal::{Term, with_primary};
 use crate::{TermMode, TermSize, Terminal};
 
@@ -70,10 +71,14 @@ pub struct CursorPatch {
     pub row: u16,
     pub col: u16,
     pub visible: bool,
-    /// 0=Block, 1=Underline, 2=Beam, 3=HollowBlock, 4=Hidden.
+    /// 0=Block, 1=Underline, 2=Beam, 3=HollowBlock, 4=Hidden,
+    /// [`SHAPE_DEFAULT`]: no program chose one, the client's own applies.
     pub shape: u8,
     pub blinking: bool,
 }
+
+/// A client from before this existed shows a block for it, as it did.
+const SHAPE_DEFAULT: u8 = 5;
 
 fn shape_to_u8(shape: CursorShape) -> u8 {
     match shape {
@@ -147,6 +152,7 @@ pub struct StateTracker {
     title_gen: u64,
     last_shell: Option<ShellInfo>,
     last_status_vt: String,
+    last_cleared: u64,
     extra_vt: Vec<u8>,
     extra_gen: u64,
     /// `(generation, scroll_up_lines, max_scrolled_row_gen)` for verified
@@ -199,6 +205,7 @@ impl StateTracker {
             title_gen: 0,
             last_shell: None,
             last_status_vt: String::new(),
+            last_cleared: 0,
             extra_vt: Vec::new(),
             extra_gen: 0,
             scroll_history: VecDeque::new(),
@@ -225,6 +232,9 @@ impl StateTracker {
         let win32_input = term.win32_input();
 
         term.with_term(|t| {
+            // These change with the terminal locked, along with the rows.
+            let cleared = term.cleared_at();
+            let chosen = term.inner.cursor_chosen.load(Ordering::Relaxed);
             let cols = t.columns() as u16;
             let rows = t.screen_lines() as u16;
             let mut mode = TermMode::of(t);
@@ -237,7 +247,7 @@ impl StateTracker {
                 row: t.grid.cursor.pos.row.0.max(0) as u16,
                 col: t.grid.cursor.pos.col.0 as u16,
                 visible: mode.contains(TermMode::SHOW_CURSOR),
-                shape: shape_to_u8(t.cursor_shape),
+                shape: if chosen { shape_to_u8(t.cursor_shape) } else { SHAPE_DEFAULT },
                 blinking: t.blinking_cursor,
             };
             let mode_bits = mode.bits();
@@ -284,9 +294,10 @@ impl StateTracker {
                 self.mode_gen = 1;
                 self.title = t.title.clone();
                 self.title_gen = 1;
-                self.extra_vt = build_extra_vt(shell_info, &status_vt);
+                self.extra_vt = build_extra_vt(shell_info, &status_vt, cleared);
                 self.last_shell = Some(shell_info);
                 self.last_status_vt = status_vt;
+                self.last_cleared = cleared;
                 self.extra_gen = 1;
                 return true;
             }
@@ -348,7 +359,7 @@ impl StateTracker {
             let cursor_changed = cursor != self.cursor;
             let mode_changed = mode_bits != self.mode_bits || kitty_flags != self.kitty_flags || primary_kitty != self.primary_kitty_flags;
             let title_changed = t.title != self.title;
-            let extra_changed = self.last_shell != Some(shell_info) || self.last_status_vt != status_vt;
+            let extra_changed = self.last_shell != Some(shell_info) || self.last_status_vt != status_vt || self.last_cleared != cleared;
 
             if scroll_up == 0
                 && !scroll_gap
@@ -396,9 +407,10 @@ impl StateTracker {
                 self.title_gen = g;
             }
             if extra_changed {
-                self.extra_vt = build_extra_vt(shell_info, &status_vt);
+                self.extra_vt = build_extra_vt(shell_info, &status_vt, cleared);
                 self.last_shell = Some(shell_info);
                 self.last_status_vt = status_vt;
+                self.last_cleared = cleared;
                 self.extra_gen = g;
             }
             true
@@ -480,8 +492,9 @@ impl StateTracker {
     }
 }
 
-fn build_extra_vt(shell: ShellInfo, status_vt: &str) -> Vec<u8> {
+fn build_extra_vt(shell: ShellInfo, status_vt: &str, cleared: u64) -> Vec<u8> {
     let mut out = String::new();
+    write_cleared(cleared, &mut out);
     write_shell_state(shell, &mut out);
     out.push_str(status_vt);
     out.into_bytes()
@@ -645,7 +658,9 @@ impl Terminal {
         self.feed(tail.as_bytes());
 
         self.with_term(|t| {
-            t.cursor_shape = u8_to_shape(patch.cursor.shape);
+            let chosen = patch.cursor.shape != SHAPE_DEFAULT;
+            t.cursor_shape = if chosen { u8_to_shape(patch.cursor.shape) } else { t.default_cursor_shape };
+            self.inner.cursor_chosen.store(chosen, Ordering::Relaxed);
             t.blinking_cursor = patch.cursor.blinking;
             if let Some(title) = &patch.title {
                 t.title = title.clone();
@@ -746,6 +761,138 @@ mod tests {
         client.apply_screen_patch(&p_cum);
         assert_eq!(screen_lines(&client), screen_lines(&daemon));
         assert!(client.history_size() > 0, "scrolling via ScreenPatch must push lines into scrollback");
+    }
+
+    /// A daemon's terminal and a mirror fed only with its patches.
+    struct Synced {
+        daemon: Terminal,
+        client: Terminal,
+        tracker: StateTracker,
+        at: (u64, u64),
+    }
+
+    impl Synced {
+        fn new() -> Self {
+            let size = TermSize::new(20, 5);
+            let daemon = Terminal::new(size, true, Arc::new(Palette::default())).0;
+            let client = Terminal::new(size, false, Arc::new(Palette::default())).0;
+            Self { daemon, client, tracker: StateTracker::new(), at: (0, 0) }
+        }
+
+        fn sync(&mut self) {
+            self.tracker.sample(&self.daemon);
+            if let Some(p) = self.tracker.build_patch(self.at.0, self.at.1) {
+                self.client.apply_screen_patch(&p);
+                self.at = (p.epoch, p.generation);
+            }
+            assert_eq!(screen_lines(&self.client), screen_lines(&self.daemon));
+        }
+
+        fn feed(&mut self, bytes: &[u8]) {
+            self.daemon.feed(bytes);
+            self.sync();
+        }
+
+        fn lines(&mut self, range: std::ops::Range<usize>) {
+            range.for_each(|i| self.feed(format!("line {i}\r\n").as_bytes()));
+        }
+
+        /// All there is to scroll to, fetched.
+        fn scrollback(&self) -> Vec<String> {
+            self.client.scroll(i32::MAX / 2);
+            while let Some(w) = self.client.wanted_history(100) {
+                assert!(self.client.insert_history(w.before, &self.daemon.history_rows(w.before, w.count as usize)));
+                self.client.scroll(i32::MAX / 2);
+            }
+            self.client.scroll(i32::MIN / 2);
+            let text = |t: &Terminal| t.transcript().lines.into_iter().map(|l| l.text.trim_end().to_string()).collect::<Vec<_>>();
+            assert_eq!(text(&self.client), text(&self.daemon));
+            text(&self.client)
+        }
+    }
+
+    const CLEAR: &[u8] = b"\x1b[H\x1b[2J\x1b[3J";
+
+    #[test]
+    fn clearing_the_screen_erases_the_mirrors_scrollback() {
+        let mut s = Synced::new();
+        s.lines(0..30);
+        assert!(s.client.history_size() > 0);
+        s.feed(CLEAR);
+        assert_eq!((s.client.history_size(), s.client.unfetched_history()), (0, 0));
+        // And it stays away, whatever comes next.
+        s.lines(30..50);
+        assert!(s.client.history_size() > 0);
+        assert_eq!(s.scrollback().first().unwrap(), "line 30");
+        s.feed(b"\x1b[3J");
+        assert_eq!((s.client.history_size(), s.client.unfetched_history()), (0, 0), "the scrollback alone");
+    }
+
+    #[test]
+    fn output_right_after_a_clear_is_kept() {
+        let mut s = Synced::new();
+        s.lines(0..30);
+        s.daemon.feed(CLEAR);
+        for i in 30..60 {
+            s.daemon.feed(format!("line {i}\r\n").as_bytes());
+        }
+        s.sync();
+        assert!(s.client.unfetched_history() > 0);
+        assert_eq!(s.scrollback().first().unwrap(), "line 30");
+    }
+
+    #[test]
+    fn a_clear_around_the_alternate_screen_or_while_away_arrives() {
+        let mut s = Synced::new();
+        s.lines(0..30);
+        // Cleared and into a full-screen program before the next patch.
+        s.daemon.feed(CLEAR);
+        s.feed(b"\x1b[?1049hfull screen");
+        s.feed(b"\x1b[?1049l");
+        assert_eq!((s.client.history_size(), s.client.unfetched_history()), (0, 0));
+        // Cleared by the output that leaves it.
+        s.lines(0..30);
+        s.feed(b"\x1b[?1049hfull screen");
+        s.feed(b"\x1b[?1049l\x1b[H\x1b[2J\x1b[3J");
+        assert_eq!((s.client.history_size(), s.client.unfetched_history()), (0, 0));
+        // Leaving a full-screen program alone erases nothing.
+        s.lines(0..30);
+        let had = s.client.history_size();
+        s.feed(b"\x1b[?1049hfull screen");
+        s.feed(b"\x1b[?1049l");
+        assert_eq!(s.client.history_size(), had);
+        // A snapshot for a client that missed the clear.
+        s.daemon.feed(CLEAR);
+        s.client.feed(&s.daemon.resync_snapshot());
+        s.client.set_top_line(s.daemon.top_line().unwrap(), TopLineCause::Resync);
+        assert_eq!((s.client.history_size(), s.client.unfetched_history()), (0, 0));
+        // And for one that attaches: nothing older to scroll to.
+        s.client.feed(&s.daemon.reattach_snapshot());
+        s.client.set_top_line(s.daemon.top_line().unwrap(), TopLineCause::Attach);
+        assert_eq!((s.client.history_size(), s.client.unfetched_history()), (0, 0));
+    }
+
+    #[test]
+    fn the_clients_cursor_shape_applies_until_a_program_chooses() {
+        use crate::CursorKind;
+        let mut s = Synced::new();
+        let shape = |t: &Terminal| {
+            let mut f = Frame::default();
+            t.snapshot_into(&mut f);
+            f.cursor.map(|c| c.shape)
+        };
+        s.client.set_default_cursor(CursorKind::Beam);
+        s.feed(b"$ ");
+        assert_eq!(shape(&s.client), Some(CursorKind::Beam), "the daemon's own default is a block");
+        s.feed(b"\x1b[2 q");
+        assert_eq!(shape(&s.client), Some(CursorKind::Block), "a program asked for a block");
+        s.client.set_default_cursor(CursorKind::Underline);
+        assert_eq!(shape(&s.client), Some(CursorKind::Block), "and keeps it");
+        s.feed(b"\x1b[0 q");
+        assert_eq!(shape(&s.client), Some(CursorKind::Underline), "back to the setting");
+        s.client.set_default_cursor(CursorKind::Beam);
+        s.feed(b"ls");
+        assert_eq!(shape(&s.client), Some(CursorKind::Beam), "a changed setting applies at once");
     }
 
     #[test]

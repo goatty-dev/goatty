@@ -324,8 +324,10 @@ impl Element for TerminalElement {
         self.session.terminal.snapshot_into(&mut frame);
         self.session.overlay_predictions(&mut frame);
         self.stats.borrow_mut().snapshot_us += snap_start.elapsed().as_micros() as u64;
-        if frame.display_offset > 0 {
-            // Scrolled up: get what the daemon has above (or in between).
+        if frame.display_offset > 0 || (frame.history == 0 && self.session.terminal.unfetched_history() > 0) {
+            // Scrolled up: get what the daemon has above (or in between). Or
+            // there's nothing here to scroll into, after a clear followed by
+            // a lot of output at once.
             self.session.fill_history();
         }
         let caret = frame.caret.unwrap_or(self.geom.get().caret);

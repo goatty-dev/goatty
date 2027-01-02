@@ -138,8 +138,8 @@ private struct Panes: View {
             if side, live { ForEach(tab.dividers, id: \.self.key) { d in Handle(state: state, tab: tab, d: d, size: size) } }
         }
         .frame(width: size.width, height: size.height)
-        .onChange(of: shown, initial: true) { if live { state.run { [core = state.core] in core.app.setVisible(panes: shown) } } }
-        .onChange(of: state.top == .terminal) { _, there in if live, there { state.run { [core = state.core] in core.app.setVisible(panes: shown) } } }
+        .onChange(of: shown, initial: true) { if live { state.core.showPanes(shown) } }
+        .onChange(of: state.top == .terminal) { _, there in if live, there { state.core.showPanes(shown) } }
     }
 
     @ViewBuilder private func pane(_ i: Int, _ p: PanePlace, _ all: [PanePlace]) -> some View {
@@ -246,7 +246,7 @@ private struct TerminalSurface: UIViewRepresentable {
         var source: PaneSource?
         let core: Core
         init(_ core: Core) { self.core = core }
-        func leave() { if let number { core.unwatchPane(number) } }
+        func leave() { if let number { core.unwatchPane(number, by: self) } }
     }
 
     func makeCoordinator() -> Holder { Holder(core) }
@@ -259,7 +259,7 @@ private struct TerminalSurface: UIViewRepresentable {
             if surface != nil { held.leave() }
             held.number = spot.pane
             held.source = spot.pane.flatMap { core.app.pane(id: $0) }.map(PaneSource.init)
-            if surface != nil, let number = spot.pane { core.watchPane(number) { [weak view] in view?.paneDirty() } }
+            if surface != nil, let number = spot.pane { core.watchPane(number, by: held) { [weak view] in view?.paneDirty() } }
         }
         if let surface {
             view.covered = covered

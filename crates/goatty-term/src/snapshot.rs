@@ -19,6 +19,7 @@
 //!     row it starts on is replayed.
 
 use std::fmt::Write as _;
+use std::sync::atomic::Ordering;
 
 use rio_vt::crosswords::formatter::write_sgr;
 use rio_vt::crosswords::grid::row::SemanticPrompt;
@@ -63,6 +64,7 @@ impl Terminal {
             let mut out = serialize(t, max_history.min(MAX_REPLAY_HISTORY), self.shell_info(), self.win32_input(), images.as_mut());
             self.write_status(false, &mut out);
             self.write_git(false, &mut out);
+            self.write_cleared(&mut out);
             out.into_bytes()
         })
     }
@@ -95,8 +97,21 @@ impl Terminal {
             let mut out = resync(t, self.shell_info(), self.primary_kitty(), self.win32_input(), images.as_mut());
             self.write_status(true, &mut out);
             self.write_git(true, &mut out);
+            self.write_cleared(&mut out);
             out.into_bytes()
         })
+    }
+
+    /// From which host line on there's scrollback since it was erased, for
+    /// mirrors that don't see that happen (see [`crate::history`]).
+    fn write_cleared(&self, out: &mut String) {
+        write_cleared(self.cleared_at(), out);
+    }
+
+    /// The host line the scrollback starts at since it was last erased, 0 if
+    /// it never was.
+    pub(crate) fn cleared_at(&self) -> u64 {
+        self.inner.cleared_at.load(Ordering::Relaxed)
     }
 
     /// The program status records and git branch encoded as minimal VT
@@ -329,6 +344,12 @@ fn write_rows_with(t: &Term, lines: std::ops::Range<i32>, newline_after_last: bo
 /// still one).
 /// Then whether the command-line widgets are there (both ways: a resync
 /// may have to clear it).
+pub(crate) fn write_cleared(line: u64, out: &mut String) {
+    if line > 0 {
+        let _ = write!(out, "\x1b]7337;cleared={line}\x07");
+    }
+}
+
 pub(crate) fn write_shell_state((shell, started, zle): ShellInfo, out: &mut String) {
     let state = match shell {
         ShellState::Prompt => "prompt",

@@ -139,6 +139,8 @@ extension TerminalView {
         switch action {
         case #selector(copy(_:)): list.valid && list.hasSelection
         case #selector(paste(_:)), #selector(selectAll(_:)): source != nil && !still
+        // Not in a menu: it's how the app puts the keyboard away, and it passes over who can't.
+        case #selector(resignFirstResponder): true
         default: false
         }
     }
@@ -152,7 +154,11 @@ extension TerminalView {
     }
 }
 
-/// A place in the text the keyboard knows, in UTF-16.
+/// A place in the text the keyboard is shown, in UTF-16. That's what `shadow`
+/// has, with a space before it: to the left of the cursor there's always
+/// something, or the keyboard stops repeating a held Backspace while the
+/// shell's line goes on (one from the history, or typed before something else
+/// was pressed).
 private final class Spot: UITextPosition {
     let at: Int
     init(_ at: Int) { self.at = at }
@@ -168,6 +174,15 @@ private final class Span: UITextRange {
     override var isEmpty: Bool { range.isEmpty }
     override func isEqual(_ object: Any?) -> Bool { (object as? Span)?.range == range }
     override var hash: Int { range.hashValue }
+}
+
+/// The space before `shadow`'s text.
+private let lead = 1
+
+private extension Range<Int> {
+    /// From what `shadow` has to what the keyboard is shown, and back.
+    var shown: Range<Int> { lowerBound + lead..<upperBound + lead }
+    var known: Range<Int> { Swift.max(0, lowerBound - lead)..<Swift.max(0, upperBound - lead) }
 }
 
 extension TerminalView: UITextInput {
@@ -204,33 +219,36 @@ extension TerminalView: UITextInput {
     }
 
     func replace(_ range: UITextRange, withText text: String) {
-        shadow.replace((range as? Span)?.range ?? shadow.selection, text)
+        guard let range = (range as? Span)?.range else { return insertText(text) }
+        // The space taken away: that's a Backspace further left than what's known.
+        if text.isEmpty, range.lowerBound < lead, !range.isEmpty, range.known.isEmpty { return press(.backspace) }
+        shadow.replace(range.known, text)
         edited()
     }
 
     // ---- the text ----
 
-    func text(in range: UITextRange) -> String? { (range as? Span).map { shadow.part($0.range) } }
+    func text(in range: UITextRange) -> String? { (range as? Span).map { ($0.range.lowerBound < lead && !$0.range.isEmpty ? " " : "") + shadow.part($0.range.known) } }
 
     var selectedTextRange: UITextRange? {
-        get { Span(shadow.selection) }
-        set { if let new = newValue as? Span { shadow.select(new.range) } }
+        get { Span(shadow.selection.shown) }
+        set { if let new = newValue as? Span { shadow.select(new.range.known) } }
     }
 
-    var markedTextRange: UITextRange? { shadow.composing.map(Span.init) }
+    var markedTextRange: UITextRange? { shadow.composing.map { Span($0.shown) } }
     var markedTextStyle: [NSAttributedString.Key: Any]? {
         get { nil }
         set {}
     }
     var beginningOfDocument: UITextPosition { Spot(0) }
-    var endOfDocument: UITextPosition { Spot(shadow.length) }
+    var endOfDocument: UITextPosition { Spot(lead + shadow.length) }
 
     private func at(_ p: UITextPosition) -> Int { (p as? Spot)?.at ?? 0 }
 
     func textRange(from: UITextPosition, to: UITextPosition) -> UITextRange? { Span(min(at(from), at(to))..<max(at(from), at(to))) }
     func position(from: UITextPosition, offset: Int) -> UITextPosition? {
         let to = at(from) + offset
-        return to >= 0 && to <= shadow.length ? Spot(to) : nil
+        return to >= 0 && to <= lead + shadow.length ? Spot(to) : nil
     }
     func position(from: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
         switch direction {
@@ -242,7 +260,7 @@ extension TerminalView: UITextInput {
     func offset(from: UITextPosition, to: UITextPosition) -> Int { at(to) - at(from) }
     func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? { direction == .left || direction == .up ? range.start : range.end }
     func characterRange(byExtending position: UITextPosition, in direction: UITextLayoutDirection) -> UITextRange? {
-        direction == .left || direction == .up ? Span(0..<at(position)) : Span(at(position)..<max(at(position), shadow.length))
+        direction == .left || direction == .up ? Span(0..<at(position)) : Span(at(position)..<max(at(position), lead + shadow.length))
     }
     func baseWritingDirection(for position: UITextPosition, in direction: UITextStorageDirection) -> NSWritingDirection { .leftToRight }
     func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
@@ -255,7 +273,7 @@ extension TerminalView: UITextInput {
     func firstRect(for range: UITextRange) -> CGRect { caret }
     func caretRect(for position: UITextPosition) -> CGRect { CGRect(x: caret.minX, y: caret.minY, width: 2, height: caret.height) }
     func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
-    func closestPosition(to point: CGPoint) -> UITextPosition? { Spot(shadow.selection.upperBound) }
+    func closestPosition(to point: CGPoint) -> UITextPosition? { Spot(shadow.selection.shown.upperBound) }
     func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { range.end }
     func characterRange(at point: CGPoint) -> UITextRange? { nil }
 

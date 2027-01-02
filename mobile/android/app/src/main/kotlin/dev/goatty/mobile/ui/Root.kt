@@ -148,7 +148,7 @@ fun Root(state: AppState) {
         LaunchedEffect(workspace?.uid, opening == null, state.wanted) { if (opening == null && workspace != null) state.arrived() }
         // Elsewhere no terminal is on screen, and those that aren't cost less.
         val terminal = Screen.Terminal in state.stack
-        LaunchedEffect(terminal) { if (!terminal) state.run({ core.app.setVisible(emptyList()) }) }
+        LaunchedEffect(terminal) { if (!terminal) core.showPanes(emptyList()) }
 
         val window = currentWindow()
         SideEffect { state.pairs = window.kind == WindowKind.EXPANDED }
