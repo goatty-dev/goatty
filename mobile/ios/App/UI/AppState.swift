@@ -181,7 +181,8 @@ final class AppState {
 
     /// The list that the screen at `i` belongs to, or is. What lies over that screen changes nothing.
     func listOf(_ i: Int) -> Int? {
-        guard let at = stack[...i].lastIndex(where: { $0 == .hosts || $0 == .settings }), !stack[(at + 1)..<(i + 1)].contains(where: \.whole) else { return nil }
+        // A page on its way out may still ask.
+        guard stack.indices.contains(i), let at = stack[...i].lastIndex(where: { $0 == .hosts || $0 == .settings }), !stack[(at + 1)..<(i + 1)].contains(where: \.whole) else { return nil }
         return at
     }
 

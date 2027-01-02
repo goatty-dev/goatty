@@ -145,6 +145,10 @@ private struct Held<T, M: ViewModifier>: ViewModifier {
     }
 }
 
+/// What comes after something was closed. SwiftUI may tell that it's gone in the middle of an update of its own,
+/// and ends the app if the next screen puts the keyboard away in there.
+@MainActor private func next(_ then: (() -> Void)?) { if let then { Task { @MainActor in then() } } }
+
 private struct AskCover<Dialog: View>: ViewModifier {
     @Binding var open: Bool
     @ViewBuilder let dialog: () -> Dialog
@@ -188,7 +192,7 @@ private struct BottomSheet<Inside: View>: ViewModifier {
     private func gone() {
         let then = after
         after = nil
-        then?()
+        next(then)
     }
 
     private var inside: some View {
@@ -263,7 +267,7 @@ private struct Dropdown<Items: View>: ViewModifier {
                 .onDisappear {
                     let then = after
                     after = nil
-                    then?()
+                    next(then)
                 }
         }
     }
