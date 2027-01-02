@@ -1058,9 +1058,13 @@ impl Pane {
             self.predictor.lock().overlay(&mut d.frame);
         }
         let bytes = self.bytes_in.load(Ordering::Relaxed);
+        let unfetched = self.terminal.unfetched_history();
         if d.frame.display_offset == 0 {
             d.seen = bytes;
-        } else {
+        }
+        // Scrolled up, or nothing here to scroll into though the host has
+        // more: after a clear followed by a lot of output at once.
+        if d.frame.display_offset > 0 || (d.frame.history == 0 && unfetched > 0) {
             self.fill_history();
         }
         let mut flags = 0;
@@ -1079,7 +1083,7 @@ impl Pane {
             state_seq: self.state_seq.load(Ordering::Acquire),
             selection: self.terminal.selection_range().map(|r| (r.start.0 as i32, r.start.1, r.end.0 as i32, r.end.1)),
             prediction_ms: predicted.into_iter().chain(held).min().map(|left| left.as_millis() as i32),
-            unfetched: self.terminal.unfetched_history(),
+            unfetched,
         };
         d.encoder.encode(&d.frame, &extras, out)
     }

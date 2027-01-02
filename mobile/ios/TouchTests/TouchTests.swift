@@ -80,6 +80,26 @@ final class TouchTests: XCTestCase {
         gone(line("Cargo.toml"), "Ctrl+L empties the screen")
     }
 
+    /// Held, Backspace takes away more than one character, also from a line that wasn't typed on this keyboard.
+    func testHoldingBackspace() {
+        openKeyboard()
+        let long = "echo one two three four"
+        app.typeText(long)
+        app.keyboards.keys["delete"].press(forDuration: 1.6)
+        gone(line(long.dropLast(3).description), "what was typed goes")
+        key("Ctrl").tap()
+        app.keyboards.keys["u"].tap()
+        app.typeText(long + "\n")
+        XCTAssertTrue(line("one two three four").waitForExistence(timeout: 5))
+        key("Arrow keys").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap()
+        XCTAssertTrue(line("$ " + long).waitForExistence(timeout: 5), "the last command again")
+        app.keyboards.keys["delete"].press(forDuration: 1.6)
+        shoot("backspace")
+        // The one that ran is still there, so the newest line counts.
+        let left = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "guest@demo")).allElementsBoundByIndex.last?.label ?? ""
+        XCTAssertFalse(left.contains("one two three f"), "what came from the history goes as well: \(left)")
+    }
+
     func testScrolling() {
         openKeyboard()
         for _ in 0..<9 { app.typeText("help\n") }

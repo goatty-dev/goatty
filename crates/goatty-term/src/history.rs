@@ -18,6 +18,12 @@
 //! [`Terminal::wanted_history`] says what to fetch when the viewport comes
 //! near one, and [`Terminal::insert_history`] puts the daemon's answer in.
 //!
+//! **Erased scrollback.** A mirror of a daemon's screen states
+//! ([`crate::patch`]) or one that missed output never sees the `CSI 3 J` (or
+//! reset) that erased the daemon's scrollback. The daemon says from which
+//! host line on it still has rows (`OSC 7337;cleared=<line>`, in patches and
+//! snapshots), and the mirror then drops the older ones too.
+//!
 //! Inserting rebuilds the primary grid from a snapshot of the old one with
 //! the new rows spliced in (rio-vt can't insert rows into its scrollback),
 //! then swaps the grid in. Modes, the cursor and the rest of the terminal's
@@ -79,6 +85,10 @@ pub(crate) struct LineMap {
     anchors: Vec<(u64, u64)>,
     /// Host lines before this are gone on the daemon.
     oldest: u64,
+    /// The daemon erased its scrollback before this host line.
+    cleared: u64,
+    /// `cleared` just changed: rows that aren't mapped are from before it.
+    just_cleared: bool,
     /// The columns changed and rows reflowed: the map is unknown until the
     /// daemon's next top line. `true` if the history had a gap, which a
     /// reflow loses track of.
@@ -90,6 +100,36 @@ pub(crate) struct LineMap {
 }
 
 impl LineMap {
+    /// The daemon says its scrollback before host line `line` was erased.
+    pub(crate) fn cleared(&mut self, line: u64) {
+        if line > self.cleared {
+            self.cleared = line;
+            self.just_cleared = true;
+        }
+        self.oldest = self.oldest.max(line);
+    }
+
+    /// The output itself erased the mirror's scrollback, as it did the
+    /// daemon's: its oldest row is now `evicted`, and nothing older is left.
+    pub(crate) fn erased(&mut self, evicted: u64) {
+        if self.resized.is_some() {
+            return;
+        }
+        self.normalize(evicted);
+        if let Some(&(row, line)) = self.anchors.first()
+            && row == evicted
+        {
+            self.oldest = self.oldest.max(line);
+        }
+    }
+
+    /// The terminal was reset: an attach snapshot starts like that, perhaps
+    /// of another session.
+    pub(crate) fn reset(&mut self) {
+        self.cleared = 0;
+        self.just_cleared = false;
+    }
+
     /// Fold anchors whose rows were evicted into the oldest row.
     fn normalize(&mut self, evicted: u64) {
         while self.anchors.len() > 1 && self.anchors[1].0 <= evicted {
@@ -170,12 +210,14 @@ impl Terminal {
         let alt = TermMode::from_rio(t.mode()).contains(TermMode::ALT_SCREEN);
         let (evicted, top) = with_primary(&mut t, |t| own_rows(t));
         let mut map = self.inner.lines.lock();
+        let map = &mut *map;
         let to_oldest = (evicted, line.saturating_sub(top - evicted));
         match (cause, map.resized.take()) {
             // Every row was replayed by the daemon, in order.
             (TopLineCause::Attach, _) => {
                 map.anchors = vec![to_oldest];
-                map.oldest = 0;
+                map.oldest = map.cleared;
+                map.just_cleared = false;
                 map.stale = false;
             }
             // A stale primary grid stays unmapped across resizes until a
@@ -211,6 +253,18 @@ impl Terminal {
         map.anchors.retain(|a| a.0 <= top);
         map.anchors.sort_unstable();
         map.normalize(evicted);
+        if alt {
+            return;
+        }
+        // What the daemon erased goes here too. Rows that came after it may
+        // go along: they're fetched again when they're looked at.
+        let just_cleared = std::mem::take(&mut map.just_cleared);
+        let cleared = map.cleared.min(line);
+        let erased = map.anchors.first().is_some_and(|&(row, line)| if row == evicted { line < cleared } else { just_cleared });
+        if erased && top > evicted {
+            t.clear_saved_history();
+            map.anchors = vec![(own_rows(&t).1, line)];
+        }
     }
 
     /// Lines to fetch from the daemon because the viewport is within

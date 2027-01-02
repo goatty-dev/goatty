@@ -190,7 +190,7 @@ private fun Panes(
         }
 
         val shown = places.map { Shown(it.spot.hostId, it.spot.session) }
-        if (live) LaunchedEffect(shown) { state.run({ state.core.app.setVisible(shown) }) }
+        if (live) LaunchedEffect(shown) { state.core.showPanes(shown) }
 
         Box(Modifier.fillMaxSize().background(goatty.divider.c))
         places.forEachIndexed { i, p ->

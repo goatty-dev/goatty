@@ -89,6 +89,15 @@ pub(crate) struct Inner {
     /// ConPTY / Windows win32-input-mode (`CSI ? 9001 h` / `l`), tracked
     /// alongside rio-vt because rio-vt does not implement mode 9001.
     pub(crate) win32_input: AtomicBool,
+    /// A program chose the cursor's shape; `false`: it's the terminal's
+    /// default. Changed with the terminal locked.
+    pub(crate) cursor_chosen: AtomicBool,
+    /// The host line the scrollback starts at since it was last erased
+    /// (`CSI 3 J`, a reset); 0: never. Changed with the terminal locked.
+    pub(crate) cleared_at: AtomicU64,
+    /// The rows the primary screen had evicted after the last output, to
+    /// notice an erase right after leaving the alternate screen.
+    evicted_seen: AtomicU64,
     /// The pixels of the images placed (see `graphics`); shared with the
     /// listener, which gets rio-vt's uploads. Lock order: after `term`.
     pub(crate) images: Arc<Mutex<graphics::Store>>,
@@ -168,6 +177,9 @@ impl Terminal {
             lines: Mutex::new(Default::default()),
             primary_kitty: AtomicU8::new(0),
             win32_input: AtomicBool::new(false),
+            cursor_chosen: AtomicBool::new(false),
+            cleared_at: AtomicU64::new(0),
+            evicted_seen: AtomicU64::new(0),
             images,
             encoded: Mutex::default(),
         };
@@ -186,8 +198,8 @@ impl Terminal {
     }
 
     /// The cursor shape used until the application asks for another
-    /// (DECSCUSR), and after it resets. Applies right away if the cursor is
-    /// currently in the old default shape.
+    /// (DECSCUSR), and after it resets. Applies right away unless a program
+    /// has chosen one.
     pub fn set_default_cursor(&self, kind: crate::CursorKind) {
         let shape = match kind {
             crate::CursorKind::Block => CursorShape::Block,
@@ -195,7 +207,7 @@ impl Terminal {
             crate::CursorKind::Underline => CursorShape::Underline,
         };
         let mut t = self.inner.term.lock();
-        if t.cursor_shape == t.default_cursor_shape {
+        if !self.inner.cursor_chosen.load(Ordering::Relaxed) {
             t.cursor_shape = shape;
         }
         t.default_cursor_shape = shape;
@@ -274,6 +286,7 @@ impl Terminal {
         parser.found.clear();
         parser.marks.scan(bytes, |end, mark| parser.found.push((end, mark)));
         let mut term = self.inner.term.lock();
+        let before = if on_alt(&term) { self.inner.evicted_seen.load(Ordering::Relaxed) } else { term.grid.lines_evicted() };
         // Up to each mark, then the mark at the cursor it was printed at.
         let mut at = 0;
         for (end, mark) in parser.found.drain(..) {
@@ -282,6 +295,7 @@ impl Terminal {
             self.apply_mark(&mut term, mark);
         }
         parser.vt.advance(&mut *term, &bytes[at..]);
+        self.note_cleared(&term, before);
         if term.synchronized_output() {
             if term.sync_update_expired(rio_vt::time::Instant::now()) {
                 term.end_sync_update();
@@ -290,6 +304,21 @@ impl Terminal {
             return false;
         }
         true
+    }
+
+    /// Rows leave the scrollback one by one once it's full, or all at once
+    /// when it's erased. `before`: the primary screen's evicted rows before
+    /// the last output. (The alternate screen has no scrollback to erase.)
+    fn note_cleared(&self, t: &Term, before: u64) {
+        if on_alt(t) {
+            return;
+        }
+        let now = t.grid.lines_evicted();
+        self.inner.evicted_seen.store(now, Ordering::Relaxed);
+        if now > before && t.history_size() < DEFAULT_SCROLLBACK {
+            self.inner.cleared_at.store(now, Ordering::Relaxed);
+            self.inner.lines.lock().erased(now);
+        }
     }
 
     /// Mark the cursor's row for a prompt mark, or note the shell's state.
@@ -367,6 +396,8 @@ impl Terminal {
             Mark::Win32InputMode(on) => {
                 self.inner.win32_input.store(on, Ordering::Relaxed);
             }
+            Mark::CursorShape(chosen) => self.inner.cursor_chosen.store(chosen, Ordering::Relaxed),
+            Mark::Cleared(line) => self.inner.lines.lock().cleared(line),
             Mark::Status(Report::Probe) => {
                 if self.inner.answer_queries {
                     let _ = self.inner.replies.send(status::PROBE_REPLY.to_vec());
@@ -382,6 +413,8 @@ impl Terminal {
             }
             Mark::Reset => {
                 self.inner.win32_input.store(false, Ordering::Relaxed);
+                self.inner.cursor_chosen.store(false, Ordering::Relaxed);
+                self.inner.lines.lock().reset();
                 if self.inner.status.lock().reset() {
                     let _ = self.inner.ui.send(UiEvent::Status { news: None });
                 }
@@ -611,6 +644,10 @@ pub(crate) fn pack(s: TermSize) -> u32 {
 
 pub(crate) fn pack_cell(s: TermSize) -> u32 {
     ((s.cell_width as u32) << 16) | s.cell_height as u32
+}
+
+fn on_alt(t: &Term) -> bool {
+    TermMode::from_rio(t.mode()).contains(TermMode::ALT_SCREEN)
 }
 
 /// Run `f` with the primary screen in `t.grid`, even while the alternate

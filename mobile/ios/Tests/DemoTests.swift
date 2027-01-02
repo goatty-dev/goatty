@@ -80,7 +80,12 @@ final class DemoTests: XCTestCase {
         try await shoot("06-landscape")
         try await turn(.portrait)
 
+        // The keyboard goes with the terminal it was for.
+        term.view?.showKeyboard()
+        try await until("the focus") { term.view?.isFirstResponder == true }
+        let typedInto = term.view
         state.toWorkspace()
+        try await until("no keyboard over the tabs") { typedInto?.isFirstResponder != true }
         try await shoot("07-tabs")
         state.go(.terminal)
         state.act(.split(side: .down))

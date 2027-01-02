@@ -19,6 +19,11 @@
 //!     final byte: the primary screen's kitty keyboard flags are noted there,
 //!     since rio-vt keeps the inactive screen's flags private and snapshots
 //!     need them.
+//!   * the cursor's shape (`CSI Ps SP q`, `OSC 50;CursorShape=`): whether a
+//!     program chose it. rio-vt only keeps the shape, and a mirror has to
+//!     know whether its own default applies.
+//!   * `OSC 7337;cleared=<line>`, from a goattyd to its mirrors: the
+//!     scrollback before that host line was erased (see [`crate::history`]).
 //!   * OSC 7501 program status reports (see [`crate::status`]), kept whole
 //!     up to the protocol's limit, and full resets (`ESC c`), which drop
 //!     them.
@@ -64,6 +69,12 @@ pub(crate) enum Mark {
     ScreenSwitch,
     /// `CSI ? 9001 h` / `l`: ConPTY / Windows win32-input-mode.
     Win32InputMode(bool),
+    /// `CSI Ps SP q` or `OSC 50;CursorShape=`: whether the program chose a
+    /// cursor shape (`true`), or went back to the terminal's own (`Ps` 0).
+    CursorShape(bool),
+    /// `OSC 7337 ; cleared=<host line>`: the daemon's scrollback before this
+    /// line was erased.
+    Cleared(u64),
     /// `OSC 7501 ; …`: a program's status report, or the probe.
     Status(Report),
     /// `ESC c` (RIS): a full reset.
@@ -150,6 +161,12 @@ enum State {
     OscEsc,
     /// After `ESC [`.
     Csi,
+    /// Inside `ESC [` with only one number so far, and then a space: may
+    /// become `CSI Ps SP q`.
+    CsiNumber {
+        n: u16,
+        space: bool,
+    },
     /// Inside `ESC [ ?`, with the parameter read so far and whether `9001`
     /// appeared in the parameter list.
     DecPrivate {
@@ -209,14 +226,32 @@ impl MarkScanner {
                     i += 1;
                 }
                 State::Csi => {
-                    // Anything but a DEC private mode: back to looking for ESC.
-                    if bytes[i] == b'?' {
-                        self.state = State::DecPrivate { n: 0, win32: false };
-                        i += 1;
-                    } else {
-                        self.state = State::Ground;
+                    // Anything but a DEC private mode or a number: back to looking for ESC.
+                    match bytes[i] {
+                        b'?' => {
+                            self.state = State::DecPrivate { n: 0, win32: false };
+                            i += 1;
+                        }
+                        b'0'..=b'9' | b' ' => self.state = State::CsiNumber { n: 0, space: false },
+                        _ => self.state = State::Ground,
                     }
                 }
+                State::CsiNumber { n, space } => match bytes[i] {
+                    d @ b'0'..=b'9' if !space => {
+                        self.state = State::CsiNumber { n: n.saturating_mul(10).saturating_add(u16::from(d - b'0')), space };
+                        i += 1;
+                    }
+                    b' ' if !space => {
+                        self.state = State::CsiNumber { n, space: true };
+                        i += 1;
+                    }
+                    b'q' if space => {
+                        i += 1;
+                        self.state = State::Ground;
+                        on(i, Mark::CursorShape(n != 0));
+                    }
+                    _ => self.state = State::Ground,
+                },
                 State::DecPrivate { n, win32 } => match bytes[i] {
                     d @ b'0'..=b'9' => {
                         self.state = State::DecPrivate { n: n.saturating_mul(10).saturating_add(u16::from(d - b'0')), win32 };
@@ -331,6 +366,12 @@ fn parse(payload: &[u8]) -> Option<Mark> {
         b"7337;zle=0" => return Some(Mark::Zle(false)),
         _ => {}
     }
+    if payload.starts_with(b"50;CursorShape=") {
+        return Some(Mark::CursorShape(true));
+    }
+    if let Some(line) = payload.strip_prefix(b"7337;cleared=") {
+        return std::str::from_utf8(line).ok()?.parse().ok().map(Mark::Cleared);
+    }
     let rest = payload.strip_prefix(b"133;")?;
     let (&kind, rest) = rest.split_first()?;
     if !rest.is_empty() && rest[0] != b';' {
@@ -406,6 +447,22 @@ mod tests {
         let mut out = Vec::new();
         s.scan(bytes, |end, m| out.push((end, m)));
         out
+    }
+
+    #[test]
+    fn cursor_shapes_and_cleared_history() {
+        let found = |chunks: &[&[u8]]| {
+            let mut s = MarkScanner::default();
+            let mut out = Vec::new();
+            chunks.iter().for_each(|c| s.scan(c, |_, m| out.push(m)));
+            out
+        };
+        assert_eq!(found(&[b"\x1b[2 q\x1b[0 q\x1b[ q"]), [Mark::CursorShape(true), Mark::CursorShape(false), Mark::CursorShape(false)]);
+        assert_eq!(found(&[b"\x1b[", b"5", b" ", b"q"]), [Mark::CursorShape(true)], "split over reads");
+        assert_eq!(found(&[b"\x1b[2q\x1b[1;2 q\x1b[2 p\x1b[3J\x1b[31m"]), [], "other sequences");
+        assert_eq!(found(&[b"\x1b[3\x1b[6 q"]), [Mark::CursorShape(true)], "after one that was cut off");
+        assert_eq!(found(&[b"\x1b]50;CursorShape=1\x07"]), [Mark::CursorShape(true)]);
+        assert_eq!(found(&[b"\x1b]7337;cleared=1234\x07\x1b]7337;cleared=x\x07"]), [Mark::Cleared(1234)]);
     }
 
     #[test]

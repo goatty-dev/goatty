@@ -21,7 +21,7 @@ use goatty_proto::{
     ClientMsg, PROTOCOL_VERSION, STREAM_ZSTD_WINDOW_LOG, SemanticPromptKind, ServerMsg, SessionInfo, WinSize, encode, read_msg,
 };
 use goatty_term::patch::{CursorPatch, RowMark, RowPatch, ScreenPatch};
-use goatty_term::{Frame, Palette, TermSize, Terminal};
+use goatty_term::{CursorKind, Frame, Palette, TermSize, Terminal};
 use parking_lot::Mutex;
 
 struct Daemon {
@@ -539,6 +539,29 @@ fn state_sync_delivers_final_output_before_exit() {
             sink.screen()
         );
     }
+}
+
+#[test]
+fn state_sync_erases_scrollback_and_leaves_the_cursor_shape_to_the_client() {
+    let shape = |t: &Terminal| {
+        let mut f = Frame::default();
+        t.snapshot_into(&mut f);
+        f.cursor.map(|c| c.shape)
+    };
+    let d = start_daemon();
+    let conn = Connection::open(proxy_endpoint(&d.sock), "clear").unwrap();
+    let sink = TestSink::new();
+    sink.term.set_default_cursor(CursorKind::Beam);
+    let id = conn.create(SIZE, None, sink.clone()).unwrap();
+    conn.set_stream_mode(id, StreamMode::StateSync);
+    conn.input_v2(id, b"for i in $(seq 200); do echo old-$i; done; echo FIL''LED\r", InputFlags::NONE, None);
+    assert!(sink.wait_screen("FILLED", Duration::from_secs(5)), "{}", sink.screen());
+    assert!(sink.term.history_size() + sink.term.unfetched_history() > 100);
+    assert_eq!(shape(&sink.term), Some(CursorKind::Beam));
+    conn.input_v2(id, b"printf '\\033[H\\033[2J\\033[3J\\033[4 q'; echo CLE''ARED\r", InputFlags::NONE, None);
+    assert!(sink.wait_screen("CLEARED", Duration::from_secs(5)), "{}", sink.screen());
+    assert_eq!((sink.term.history_size(), sink.term.unfetched_history()), (0, 0));
+    assert_eq!(shape(&sink.term), Some(CursorKind::Underline), "what the program asked for");
 }
 
 #[test]

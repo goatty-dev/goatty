@@ -118,8 +118,11 @@ class Core(val context: Context) : Platform {
         foreground.trySend(on)
     }
 
+    private val showing = Channel<List<Shown>>(Channel.CONFLATED)
+
     init {
         scope.launch { for (on in foreground) app.setForeground(on) }
+        scope.launch { for (panes in showing) app.setVisible(panes) }
         for ((topic, channel) in topics) scope.launch { for (x in channel) read(topic) }
         // What happened while nobody looked.
         scope.launch { startState.subscriptionCount.map { it > 0 }.distinctUntilChanged().collect { if (it) read(Topic.WORKSPACES) } }
@@ -192,6 +195,14 @@ class Core(val context: Context) : Platform {
 
     fun unwatchPane(pane: ULong, onDirty: () -> Unit) {
         views.remove(pane, onDirty)
+    }
+
+    /**
+     * The panes on screen, the only ones that are sent all of their output.
+     * One after the other: an older list must not replace a newer one.
+     */
+    fun showPanes(panes: List<Shown>) {
+        showing.trySend(panes)
     }
 
     // ---- the network ----

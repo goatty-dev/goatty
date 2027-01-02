@@ -28,7 +28,7 @@ struct Root: View {
             if core.opening == nil, core.workspace != nil { state.arrived() }
         }
         // Elsewhere no terminal is on screen, and those that aren't cost less.
-        .onChange(of: state.stack.contains(.terminal), initial: true) { _, there in if !there { state.run { core.app.setVisible(panes: []) } } }
+        .onChange(of: state.stack.contains(.terminal), initial: true) { _, there in if !there { core.showPanes([]) } }
     }
 
     private struct Arrival: Equatable {

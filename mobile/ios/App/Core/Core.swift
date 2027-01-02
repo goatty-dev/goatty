@@ -212,11 +212,25 @@ final class Core: Platform, @unchecked Sendable {
 
     // ---- panes ----
 
-    @ObservationIgnored private let views = Mutex<[UInt64: @Sendable () -> Void]>([:])
+    @ObservationIgnored private let views = Mutex<[UInt64: (by: ObjectIdentifier, onDirty: @Sendable () -> Void)]>([:])
 
-    /// `onDirty` is called on the core's threads.
-    func watchPane(_ pane: UInt64, _ onDirty: @escaping @Sendable () -> Void) { views.with { $0[pane] = onDirty } }
-    func unwatchPane(_ pane: UInt64) { views.with { $0[pane] = nil } }
+    /// The view of `by` shows the pane from now on. `onDirty` is called on the core's threads.
+    func watchPane(_ pane: UInt64, by: AnyObject, _ onDirty: @escaping @Sendable () -> Void) {
+        let by = ObjectIdentifier(by)
+        views.with { $0[pane] = (by, onDirty) }
+    }
+
+    /// Nothing happens if another view shows the pane by now: the new one is often made before the old one goes.
+    func unwatchPane(_ pane: UInt64, by: AnyObject) {
+        let by = ObjectIdentifier(by)
+        views.with { if $0[pane]?.by == by { $0[pane] = nil } }
+    }
+
+    @ObservationIgnored private let showing = DispatchQueue(label: "goatty.show", qos: .userInitiated)
+
+    /// The panes on screen, the only ones that are sent all of their output.
+    /// One after the other: an older list must not replace a newer one.
+    func showPanes(_ panes: [Shown]) { showing.async { [app] in app.setVisible(panes: panes) } }
 
     // ---- the network ----
 
@@ -254,7 +268,7 @@ final class Core: Platform, @unchecked Sendable {
         }
     }
 
-    func paneDirty(pane: UInt64) { views.with { $0[pane] }?() }
+    func paneDirty(pane: UInt64) { views.with { $0[pane]?.onDirty }?() }
     func paneEvent(pane: UInt64, event: PaneEvent) { DispatchQueue.main.async { [self] in events.send((pane, event)) } }
     func notice(notice: Notice) { DispatchQueue.main.async { [self] in told.send(notice) } }
     func noticeOver(key: String) { DispatchQueue.main.async { [self] in over.send(key) } }

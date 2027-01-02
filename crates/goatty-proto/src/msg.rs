@@ -792,7 +792,8 @@ pub struct CursorSnapshot {
     pub row: u16,
     pub col: u16,
     pub visible: bool,
-    /// Encoded cursor shape (0=Block, 1=Underline, 2=Beam, 3=HollowBlock, 4=Hidden).
+    /// Encoded cursor shape (0=Block, 1=Underline, 2=Beam, 3=HollowBlock, 4=Hidden,
+    /// 5=the client's default, as no program chose one; an unknown one is a block).
     pub shape: u8,
     pub blinking: bool,
 }
