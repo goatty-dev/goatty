@@ -12,6 +12,8 @@ On the computer you want to open:
 - Open **Settings → Network**, turn on **Discoverable on local network (LAN)**, and click **Show pairing code**, or
 - Run `goattyd net pair --lan` from a terminal (once LAN sharing is enabled, plain `goattyd net pair` also reuses it).
 
+It's off by default: it opens a port and announces the computer to everyone in the network, which isn't for every network. So that people know about it, the last step of the welcome view asks ("Allow local network", off, with **Pair a phone** below it).
+
 `goattyd` binds an encrypted TCP gateway (default port `7422`), advertises `_goatty._tcp.local.` over standard mDNS / DNS-SD (native to Linux, macOS, Windows, Android `NsdManager`, and iOS `NWBrowser` / Bonjour), and opens a 5-minute pairing window showing:
 - a single-use **short pairing code** (`XXXX-XXXX`, 8 unambiguous Crockford Base32 characters, easy to type on a phone or laptop), and
 - a full single-use **`goatty-pair:…`** code (v2 carries LAN IP + port alongside Tailscale info if running).
@@ -39,7 +41,7 @@ Non-interactive / scripted form: `goatty net pair "$(ssh vps goattyd net pair --
 
 ### A phone
 
-On the computer to open, click **Settings → Network → Pair a phone** (or run **Network: Pair a phone…** from the command palette) and scan the QR code with goatty's app: tap **Scan a code** there. That's all: the app pairs as soon as it read the code. If neither way in was on yet, the button turns on the local network, and Tailscale too when it's running and lets goatty, so the phone gets in with or without Tailscale. If only Tailscale is on, that choice is kept, and the panel offers the local network in one click for a phone without Tailscale. Nothing new goes over the wire: the QR code is the pairing window's one-time `goatty-pair:…` code (`goatty-app/src/ui/qr.rs`), so it also works for a remote host whose settings are open.
+On the computer to open, click **Settings → Network → Pair a phone** (or run **Network: Pair a phone…** from the command palette) and scan the QR code with goatty's app: tap **Scan a code** there. That's all: the app pairs as soon as it read the code. If neither way in was on yet, the button turns on the local network, and Tailscale too when it's running and lets goatty, so the phone gets in with or without Tailscale. If only Tailscale is on, that choice is kept, and the panel offers the local network in one click, next to the code, for a phone without Tailscale. Nothing new goes over the wire: the QR code is the pairing window's one-time `goatty-pair:…` code (`goatty-app/src/ui/qr.rs`), so it also works for a remote host whose settings are open.
 
 In a terminal, `goattyd net pair --qr` also draws the pairing code as a QR code. It is always black on white, whatever the terminal's theme, and keeps its colors when piped (`ssh vps goattyd net pair --qr`). `--token-only` prints only the code and can't be combined with it.
 

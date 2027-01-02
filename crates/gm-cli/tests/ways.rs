@@ -223,7 +223,7 @@ fn over_tailscale_with_a_code() {
     assert_eq!(name, "testhost");
     // With Tailscale off, nothing may leave the phone.
     *p.os.tailnet.lock() = TailnetWay::Off;
-    assert!(matches!(p.app.pair_with_code(text.clone()), Err(CoreError::TailscaleOff)));
+    assert!(matches!(p.app.pair_with_code(text.clone()), Err(CoreError::TailscaleOff { .. })));
     *p.os.tailnet.lock() = TailnetWay::Through { network: 0 };
     p.host = p.app.pair_with_code(text.clone()).unwrap();
     let v = p.settle();

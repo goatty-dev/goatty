@@ -6,7 +6,8 @@
 //!    clicking "Install & continue" runs downloads in the background and advances immediately.
 //! 3. **Look & Feel**: unified live terminal preview above Theme, Prompt, Tab style,
 //!    and Text size, plus a non-blocking footer install status pill.
-//! 4. **Ready**: personalized summary and the high-leverage shortcuts worth knowing on day one.
+//! 4. **Ready**: personalized summary, whether other devices may reach this computer over the
+//!    local network (off unless switched on here), and the shortcuts worth knowing on day one.
 //!
 //! Re-openable anytime via Command Palette → "Welcome and setup" without disturbing open tabs.
 
@@ -16,6 +17,7 @@ use std::time::Duration;
 
 use goatty_config::prompt::Preset;
 use goatty_config::{HostSettings, PromptSettings, TabStyle, ThemeEntry, store};
+use goatty_net::api::{NetStatus, Request as NetRequest};
 use goatty_shell::requirement::Requirement;
 use goatty_shell::setup::{self, Status, Tool, ToolLocation};
 use gpui::{
@@ -59,6 +61,8 @@ pub fn bindings() -> Vec<KeyBinding> {
 pub enum WelcomeEvent {
     Done,
     OpenSettings(Option<Page>),
+    /// Show the code a phone scans (Settings → Network).
+    PairPhone,
 }
 
 /// Active embedded `Welcome` entity ids, checked by `shell_setup::offer`
@@ -190,6 +194,11 @@ pub struct Welcome {
     cmd_copied: bool,
     /// Which theme slot is being edited when `theme.follow_system` is enabled.
     theme_target: ThemeTarget,
+    /// How other devices reach the host (`None`: not asked yet, or its
+    /// goattyd can't tell).
+    net: Option<NetStatus>,
+    net_busy: bool,
+    net_error: Option<String>,
     closed: bool,
     _subs: Vec<Subscription>,
 }
@@ -259,6 +268,9 @@ impl Welcome {
             import_error: None,
             cmd_copied: false,
             theme_target,
+            net: None,
+            net_busy: false,
+            net_error: None,
             closed: false,
             _subs: subs,
         };
@@ -326,6 +338,9 @@ impl Welcome {
         if step == Step::Shell && self.status.is_none() && !self.loading && self.link.is_some() {
             self.load(cx);
         }
+        if step == Step::Ready {
+            self.ask_net(NetRequest::Status, cx);
+        }
         match step {
             Step::Welcome | Step::Ready => {
                 focus::hand_over(&self.focus, focus::Handover::Control("welcome-next".into()), window, cx);
@@ -335,6 +350,32 @@ impl Welcome {
             }
         }
         cx.notify();
+    }
+
+    /// Ask the host how other devices reach it, or change that.
+    fn ask_net(&mut self, request: NetRequest, cx: &mut Context<'_, Self>) {
+        let Some(link) = self.link.clone() else { return };
+        if self.net_busy {
+            return;
+        }
+        self.net_busy = true;
+        self.net_error = None;
+        cx.notify();
+        let asked = matches!(request, NetRequest::Status);
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { link.net(&request) }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.net_busy = false;
+                match result {
+                    Ok(s) => v.net = Some(s),
+                    // An older goattyd, or `--local`: there's nothing to offer.
+                    Err(e) if asked => log::info!("no network settings in the welcome view: {e:#}"),
+                    Err(e) => v.net_error = Some(format!("{e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Probe the host's shell setup, tools, and settings.
@@ -1585,7 +1626,43 @@ impl Welcome {
             }
         }
 
-        page.child(sec)
+        page.children(self.devices_section(ui, cx)).child(sec)
+    }
+
+    /// Whether other devices may reach the host over the local network. It
+    /// opens a port there, so it's asked, not assumed.
+    fn devices_section(&self, ui: Ui, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
+        let s = self.net.as_ref().filter(|s| s.may_share())?;
+        let here = match &self.link {
+            Some(link) if !link.is_local() => link.label(),
+            _ => "this computer".to_string(),
+        };
+        let on = s.lan_available;
+        let problem = self.net_error.clone().or_else(|| s.lan_error.clone().filter(|_| on));
+        let request = if on { NetRequest::DisableLan } else { NetRequest::EnableLan { port: None } };
+        Some(
+            settings_section(ui, "Use it from your other devices")
+                .child(
+                    settings_row(ui, "Allow local network")
+                        .icon(Icon::Globe)
+                        .desc(problem.unwrap_or_else(|| lan_offer(&here)))
+                        .disabled(self.net_busy)
+                        .control(toggle("welcome-lan", on, ui, self.act(cx, move |v, cx| v.ask_net(request.clone(), cx)))),
+                )
+                .child(
+                    settings_row(ui, "goatty on your phone")
+                        .icon(Icon::Smartphone)
+                        .desc(format!("Scan a code with the app to open {here}'s terminals there"))
+                        .control(button(
+                            "welcome-pair-phone",
+                            "Pair a phone",
+                            ButtonKind::Normal,
+                            ui,
+                            self.act(cx, |_, cx| cx.emit(WelcomeEvent::PairPhone)),
+                        )),
+                )
+                .footer("You find both later in Settings → Network."),
+        )
     }
 
     // ---- Footer ---------------------------------------------------------------
@@ -1965,6 +2042,11 @@ fn ready_subtitle(theme_name: &str, prompt_name: Option<&str>, starship_active: 
     format!("{}. Here's what's worth knowing on day one.", parts.join(" · "))
 }
 
+/// What allowing the local network means, before one does.
+fn lan_offer(here: &str) -> String {
+    format!("Phones and computers in your network can then find {here}. Only those you pair get in, always encrypted.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2069,5 +2151,56 @@ mod tests {
         progress.finished = true;
         let finished = ready_subtitle("Nord", Some("Lean"), true, Some(&progress));
         assert!(finished.contains("Nord theme · Lean prompt · starship ready"));
+    }
+}
+
+/// Headless screenshots of the last step, written to `target/ui-gallery/`:
+/// `cargo test -p goatty-app --features ui-snapshots welcome_gallery --
+/// --ignored` (with a sandboxed `HOME`).
+#[cfg(all(test, feature = "ui-snapshots", target_os = "linux"))]
+mod snapshots {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::{HeadlessAppContext, size};
+
+    use super::*;
+
+    #[test]
+    #[ignore = "renders PNGs; run with --features ui-snapshots -- --ignored"]
+    fn welcome_gallery() {
+        let text = Arc::new(gpui_wgpu::CosmicTextSystem::new("Inter"));
+        let mut cx = HeadlessAppContext::with_platform(text, Arc::new(crate::ui::icons::Assets), gpui_platform::current_headless_renderer);
+        cx.update(|cx| AppSettings::init(cx, Some((None, Default::default())), Default::default()));
+        let out = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/ui-gallery");
+        std::fs::create_dir_all(&out).unwrap();
+        for (width, on) in [(1000., false), (620., true)] {
+            let w = cx.open_window(size(px(width), px(820.)), |window, cx| cx.new(|cx| Welcome::new(window, cx))).unwrap();
+            cx.update(|cx| {
+                w.update(cx, |v, _, _| {
+                    v.step = Step::Ready;
+                    v.net = Some(NetStatus {
+                        tailscale: goatty_net::tailscale::State::NotInstalled,
+                        available: false,
+                        port: 7422,
+                        route: goatty_net::api::RouteStatus::Off,
+                        listening: false,
+                        pairing: None,
+                        devices: Vec::new(),
+                        key: String::new(),
+                        lan_available: on,
+                        lan_port: 7422,
+                        lan_listening: on,
+                        lan_addrs: Vec::new(),
+                        lan_error: None,
+                        access: None,
+                    });
+                })
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(w.into(), |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+            cx.capture_screenshot(w.into()).unwrap().save(out.join(format!("welcome-ready-{width}.png"))).unwrap();
+        }
     }
 }

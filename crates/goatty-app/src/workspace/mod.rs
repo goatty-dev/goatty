@@ -864,6 +864,10 @@ impl Workspace {
                 this.close_welcome(window, cx);
                 crate::settings_window::open_at(cx, page);
             }
+            crate::welcome::WelcomeEvent::PairPhone => {
+                this.close_welcome(window, cx);
+                crate::settings_window::open_pair_phone(cx);
+            }
         });
         self.welcome = Some((view, sub));
         self.update_window_title(window, cx);

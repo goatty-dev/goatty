@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import dev.goatty.mobile.R
@@ -172,6 +173,7 @@ fun PairQuestion(state: AppState) {
     }
     LaunchedEffect(code) { if (code.start()) pair() }
     TailscaleBack(state, failed is CoreException.TailscaleOff, pair)
+    AppBack(failed.isLost(), pair)
     PairDialog(code.found, busy, failed, pair, context::openTailscale) { state.code = null }
 }
 
@@ -189,7 +191,8 @@ fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? 
             off -> {
                 val has = LocalContext.current.hasTailscale()
                 Body(if (has) "Tailscale is off on this phone. Pairing goes on by itself once it's on." else "Tailscale isn't on this phone. Install it and sign in as on the computer.", goatty.warningTone.text.c)
-                if (!found.local) Body("On the computer, choose Allow local network below the code and scan it again, and it works in the same Wi-Fi too.")
+                (failed as? CoreException.TailscaleOff)?.near?.let { Body("$it In the same Wi-Fi as the computer, pairing works without Tailscale too.") }
+                if (!found.local) Body("On the computer, choose Allow local network next to the code and scan it again, and it works in the same Wi-Fi too.")
                 QuietButton(if (has) "Open Tailscale" else "Get Tailscale", R.drawable.ic_external_link, onClick = onTailscale)
             }
             failed != null -> Body(failed.words(), goatty.dangerTone.text.c)
@@ -232,6 +235,7 @@ fun PairScreen(state: AppState, known: String = "") {
         }, failed = ::fail)
     }
     TailscaleBack(state, failed is CoreException.TailscaleOff, start)
+    AppBack(failed.isLost(), start)
     // Nothing is left to enter.
     LaunchedEffect(Unit) { if (known.isNotEmpty()) start() }
     PairPage(
@@ -314,6 +318,13 @@ fun Digits(question: String, code: String, below: String, icon: Int = R.drawable
         Body(below, goatty.muted.c, TextAlign.Center)
     }
 }
+
+/** The host's own network was tried and didn't lead to it. */
+private fun Throwable?.isLost() = this is CoreException.NotReached || (this as? CoreException.TailscaleOff)?.near != null
+
+/** Tries again when one comes back to the app, while [waiting] for a way to the host: from the phone's settings, for example. */
+@Composable
+private fun AppBack(waiting: Boolean, onBack: () -> Unit) = LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { if (waiting) onBack() }
 
 /** Goes on once Tailscale is on again, while [waiting] for it. */
 @Composable

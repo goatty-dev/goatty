@@ -193,16 +193,24 @@ class WaysTest {
     @Test fun pairWithTailscaleOff() {
         val said = mutableListOf<String>()
         shoot("pair-off") {
-            PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net", false, null, false), failed = CoreException.TailscaleOff(), onTailscale = { said += "tailscale" }, onDismiss = { said += "leave" })
+            PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net", false, null, false), failed = CoreException.TailscaleOff(null), onTailscale = { said += "tailscale" }, onDismiss = { said += "leave" })
         }
         compose.onNodeWithText("Get Tailscale").performClick()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(listOf("tailscale", "leave"), said)
     }
 
+    /** The code has both ways, and the phone is in neither network. */
+    @Test fun pairWithNoWay() {
+        val near = "The phone isn't in the host's own network either."
+        shoot("pair-no-way") { PairDialog(FoundCode.Pair("box", "box.tail1234.ts.net", false, null, false, local = true), failed = CoreException.TailscaleOff(near)) }
+        compose.onNodeWithText(near, substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Allow local network", substring = true).assertDoesNotExist()
+    }
+
     /** Next is Tailscale, and then it goes on by itself: one thing to do. */
     @Test fun digitsWithTailscaleOff() {
-        shoot("digits-off") { PairPage("box", null, failed = CoreException.TailscaleOff()) }
+        shoot("digits-off") { PairPage("box", null, failed = CoreException.TailscaleOff(null)) }
         compose.onNodeWithText("Continue").assertDoesNotExist()
         compose.onNodeWithText("Try again").assertIsDisplayed()
     }
