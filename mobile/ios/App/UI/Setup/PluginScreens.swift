@@ -69,7 +69,7 @@ private struct MorePlugins: View {
             Gallery(offers: offers, onAgain: {
                 offers = nil
                 round += 1
-            }, onOpen: { state.go($0.installed ? .plugin($0.id) : .installPlugin($0.id)) })
+            }, onOpen: { state.go(.installPlugin($0.id)) })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task(id: [setup.hostId, "\(setup.plugins.count)", "\(round)"]) {
@@ -159,7 +159,7 @@ struct Gallery: View {
             FilterField($query, "Search plugins")
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    if shown.isEmpty { EmptyNote(.search, "Nothing found") }
+                    if all.isEmpty { EmptyNote(.puzzle, "You have them all") } else if shown.isEmpty { EmptyNote(.search, "Nothing found") }
                     if query.stripped.isEmpty {
                         ForEach(shown.bucketed(by: { $0.group })) { b in
                             if !b.id.isEmpty { SectionTitle(b.id).padding(.bottom, 8) }
@@ -177,9 +177,7 @@ struct Gallery: View {
     private func row(_ p: PluginOffer) -> some View {
         Item(p.name, p.incompatible ?? p.summary, onClick: { onOpen(p) })
             .leading { IconTile(.puzzle, tint: p.incompatible == nil ? goatty.text.c : goatty.faint.c) }
-            .trailing {
-                if p.installed { Pill("Installed", goatty.successTone) } else { Leads() }
-            }
+            .trailing { Leads() }
     }
 }
 

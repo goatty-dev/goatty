@@ -122,6 +122,7 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
     CLIPBOARD("Copy and paste", R.drawable.ic_clipboard_paste, "Selecting, safe pasting"),
     TABS("Tabs and panes", R.drawable.ic_columns_2, "Tab bar, terminal size, start"),
     NOTIFICATIONS("Notifications", R.drawable.ic_bell, "Agents and programs"),
+    HOST_LIST("Host list", R.drawable.ic_server, "Computers with several connections"),
     DATA("Data and background", R.drawable.ic_activity, "Cellular, staying connected"),
     SECURITY("Security and privacy", R.drawable.ic_shield, "App lock, screenshots"),
     TROUBLESHOOTING("Troubleshooting", R.drawable.ic_stethoscope, "Shell check, problems"),
@@ -280,6 +281,15 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                     ),
                 )
             }
+            HOST_LIST -> listOf(
+                section(
+                    "Hosts",
+                    Toggle(
+                        "Show each computer once", "Uses whichever of its connections works",
+                        "merge duplicate connection fallback tailscale ssh", { it.mergeWays },
+                    ) { copy(mergeWays = it) },
+                ),
+            )
             DATA -> listOf(
                 section(
                     "Data",
@@ -287,13 +297,6 @@ enum class SettingsPage(val title: String, @param:DrawableRes val icon: Int, val
                         "Save data", listOf(Option(DataSaver.AUTO, "On cellular", "And other metered networks"), Option(DataSaver.ON, "Always"), Option(DataSaver.OFF, "Never")),
                         "cellular mobile metered saver traffic", get = { it.dataSaver },
                     ) { copy(dataSaver = it) },
-                ),
-                section(
-                    "Hosts",
-                    Toggle(
-                        "Show each computer once", "Uses whichever of its connections works",
-                        "merge duplicate connection fallback tailscale ssh", { it.mergeWays },
-                    ) { copy(mergeWays = it) },
                 ),
                 section(
                     "In the background",
@@ -424,7 +427,7 @@ val SHELVES = listOf(
             Place("Custom commands", R.drawable.ic_play, "For the search and the key bar", Screen.Commands, "run program palette"),
         ),
     ),
-    Shelf("Connections", listOf(Place("Sync", R.drawable.ic_arrow_left_right, "One shell setup for all hosts", Screen.Sync, "shared config same settings share trust devices conflicts other computers machines everywhere"), Place("SSH keys", R.drawable.ic_key_round, "Sign in without passwords", Screen.Keys, "login identity"), SettingsPage.DATA.place)),
+    Shelf("Connections", listOf(Place("Sync", R.drawable.ic_arrow_left_right, "One shell setup for all hosts", Screen.Sync, "shared config same settings share trust devices conflicts other computers machines everywhere"), Place("SSH keys", R.drawable.ic_key_round, "Sign in without passwords", Screen.Keys, "login identity"), SettingsPage.HOST_LIST.place, SettingsPage.DATA.place)),
     Shelf(
         "goatty",
         listOf(

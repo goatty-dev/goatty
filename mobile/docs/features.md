@@ -452,7 +452,7 @@ Defaults are goatty's unless the note says otherwise.
 - [x] **Adapted · M6** `ssh.discover` Desktop reads `~/.ssh/config`. Phones import it
 - [x] **Adapted · M2** `ssh.hosts` Host, name, plain. Login details are stored beside it in `mobile.json`
 - [x] **Adapted · M4** `ssh.open_in` Always a tab on phones
-- [x] **Adapted · M7** `ssh.merge_routes` "Show each computer once", kept on the phone
+- [x] **Adapted · M7** `ssh.merge_routes` "Show each computer once" under "Host list", kept on the phone
 - [x] **Adapted · M7** `ssh.first_routes` "Try first" on a host's page
 - [ ] **Later · M7** `ssh.prefer_route` Which kind of connection to prefer everywhere
 - [ ] **Later · M7** `ssh.background_sync` Bring shared shell config changes to hosts without a tab. The apps sync the hosts they connect to

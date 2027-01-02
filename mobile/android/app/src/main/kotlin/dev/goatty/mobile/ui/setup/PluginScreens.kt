@@ -111,7 +111,7 @@ fun PluginsScreen(state: AppState) {
         Gallery(offers, onAgain = {
             offers = null
             round++
-        }) { state.go(if (it.installed) Screen.Plugin(it.id) else Screen.InstallPlugin(it.id)) }
+        }) { state.go(Screen.InstallPlugin(it.id)) }
     }
 }
 
@@ -151,13 +151,11 @@ fun ColumnScope.Gallery(offers: Result<List<PluginOffer>>?, onAgain: () -> Unit 
         if (query.isBlank()) all else search(query.trim(), all.map { (listOf(it.name, it.summary, it.group) + it.words).joinToString("\n") }).map { all[it.index.toInt()] }
     }
     LazyColumn(Modifier.weight(1f), contentPadding = below(80.dp)) {
-        if (shown.isEmpty()) item { Empty(R.drawable.ic_search, "Nothing found") }
+        if (all.isEmpty()) item { Empty(R.drawable.ic_puzzle, "You have them all") } else if (shown.isEmpty()) item { Empty(R.drawable.ic_search, "Nothing found") }
         for ((title, some) in if (query.isBlank()) shown.groupBy { it.group } else mapOf("" to shown)) {
             if (title.isNotEmpty()) item("title $title") { SectionTitle(title, Modifier.padding(bottom = 10.dp)) }
             group(some, { it.id }) { p ->
-                Item(p.name, p.incompatible ?: p.summary, leading = { IconTile(R.drawable.ic_puzzle, if (p.incompatible == null) goatty.text.c else goatty.faint.c) }, onClick = { onOpen(p) }, trailing = {
-                    if (p.installed) Pill("Installed", goatty.successTone) else Leads()
-                })
+                Item(p.name, p.incompatible ?: p.summary, leading = { IconTile(R.drawable.ic_puzzle, if (p.incompatible == null) goatty.text.c else goatty.faint.c) }, onClick = { onOpen(p) }, trailing = { Leads() })
             }
         }
     }

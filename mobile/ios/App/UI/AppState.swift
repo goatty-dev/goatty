@@ -177,8 +177,11 @@ final class AppState {
     var pairs = false
 
     /// The list that the page on top belongs to, by its place in the stack.
-    var listAt: Int? {
-        guard let at = stack.lastIndex(where: { $0 == .hosts || $0 == .settings }), !stack[(at + 1)...].contains(where: \.whole) else { return nil }
+    var listAt: Int? { listOf(stack.count - 1) }
+
+    /// The list that the screen at `i` belongs to, or is. What lies over that screen changes nothing.
+    func listOf(_ i: Int) -> Int? {
+        guard let at = stack[...i].lastIndex(where: { $0 == .hosts || $0 == .settings }), !stack[(at + 1)..<(i + 1)].contains(where: \.whole) else { return nil }
         return at
     }
 

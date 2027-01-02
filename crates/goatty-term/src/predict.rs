@@ -2,8 +2,8 @@
 //! before the host echoes it, so typing feels instant on slow links.
 //!
 //! The [`Predictor`] guesses where typed characters land on the client's
-//! mirror [`Terminal`] and overlays them, underlined, on the [`Frame`] the
-//! renderer draws. When the host's output arrives, each guess is checked
+//! mirror [`Terminal`] and overlays them on the [`Frame`] the renderer
+//! draws, underlined if they'll stand there for a while. When the host's output arrives, each guess is checked
 //! against the real grid: a match is dropped (the real cell now shows it),
 //! a mismatch drops every guess. Nothing is ever written to the terminal
 //! itself, so a wrong guess can't corrupt it.
@@ -26,6 +26,7 @@
 //! The caller decides when to predict at all (a slow link, not in the alt
 //! screen) and feeds every input chunk and every output chunk through here.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use rio_vt::crosswords::pos::{Column, Line};
@@ -100,8 +101,10 @@ pub struct Predictor {
     /// Guesses are drawn. Off, they are still checked, which measures
     /// [`Self::echo_delay`].
     visible: bool,
-    /// Smoothed time from typing a character to its echo.
-    echo: Option<Duration>,
+    /// Guesses are underlined right away, not only once their echo is late.
+    marked: bool,
+    /// The last times from typing a character to its echo.
+    echoes: VecDeque<Duration>,
     /// Guesses the host confirmed / that turned out wrong (for tests and
     /// statistics).
     pub confirmed: u64,
@@ -113,6 +116,13 @@ impl Default for Predictor {
         Self::new()
     }
 }
+
+/// Echoes [`Predictor::echo_delay`] is the median of: a few, so that it follows
+/// a link that got slower or faster within as many keys.
+const ECHOES: usize = 7;
+
+/// A guess that stands this long is underlined, however fast the host was.
+const LATE: Duration = Duration::from_millis(250);
 
 /// What a chunk of input means to the predictor.
 enum Typed {
@@ -279,7 +289,8 @@ impl Predictor {
             glitch: false,
             seq: 0,
             visible: true,
-            echo: None,
+            marked: true,
+            echoes: VecDeque::new(),
             confirmed: 0,
             wrong: 0,
         }
@@ -330,25 +341,33 @@ impl Predictor {
         }
     }
 
+    /// Underline guesses right away (`true`), or only those still there when
+    /// something is drawn [`LATE`]: for a host that answers soon the line
+    /// would only flicker.
+    pub fn set_marked(&mut self, on: bool) {
+        self.marked = on;
+    }
+
     /// Whether any guess is shown.
     pub fn showing(&self) -> bool {
         self.visible && (self.guesses.iter().any(|g| g.epoch <= self.shown_epoch) || self.pred_cursor.is_some())
     }
 
-    /// How long the host takes to echo a typed character (smoothed over
-    /// the last few), once one was echoed. Unlike the link's round trip it
-    /// includes a slow host and an `ssh` running inside the session.
+    /// How long the host takes to echo a typed character (the median of the
+    /// last few, which one hiccup of the Wi-Fi doesn't move), once one was
+    /// echoed. Unlike the link's round trip it includes a slow host and an
+    /// `ssh` running inside the session.
     pub fn echo_delay(&self) -> Option<Duration> {
-        self.echo
+        let mut all: Vec<Duration> = self.echoes.iter().copied().collect();
+        all.sort_unstable();
+        all.get(all.len().saturating_sub(1) / 2).copied()
     }
 
     fn sample_echo(&mut self, d: Duration) {
-        // One stall shouldn't count for more than a second.
-        let d = d.min(Duration::from_secs(1));
-        self.echo = Some(match self.echo {
-            None => d,
-            Some(e) => (e * 7 + d) / 8,
-        });
+        if self.echoes.len() == ECHOES {
+            self.echoes.pop_front();
+        }
+        self.echoes.push_back(d);
     }
 
     /// When the oldest guess or cursor prediction gives up waiting for its
@@ -666,8 +685,12 @@ impl Predictor {
         shown || cursor_expired
     }
 
-    /// Draw the shown guesses (underlined) and the cursor after them.
+    /// Draw the shown guesses and the cursor after them.
     pub fn overlay(&self, frame: &mut Frame) {
+        self.overlay_at(frame, Instant::now());
+    }
+
+    fn overlay_at(&self, frame: &mut Frame, now: Instant) {
         if !self.visible || !frame.mode.contains(TermMode::SHOW_CURSOR) {
             return;
         }
@@ -680,7 +703,11 @@ impl Predictor {
             let cell = &mut frame.cells[(frame.above + row) * frame.cols + g.col];
             cell.ch = g.ch;
             cell.extra = 0;
-            let mut flags = if g.erased { CellFlags::empty() } else { CellFlags::UNDERLINE };
+            let mut flags = if !g.erased && (self.marked || now.saturating_duration_since(g.sent) >= LATE) {
+                CellFlags::UNDERLINE
+            } else {
+                CellFlags::empty()
+            };
             for keep in [CellFlags::BOLD, CellFlags::ITALIC, CellFlags::DIM] {
                 if cell.flags.contains(keep) {
                     flags |= keep;
@@ -913,11 +940,44 @@ mod tests {
         p.input(&t, b"b", now, T);
         t.feed(b"b");
         p.output(&t, now + Duration::from_millis(160));
-        assert_eq!(p.echo_delay(), Some(Duration::from_millis(90)));
+        assert_eq!(p.echo_delay(), Some(Duration::from_millis(80)), "one slow echo says nothing yet");
         // Shown from the next guess on.
         p.set_visible(true);
         p.input(&t, b"c", now, T);
         assert_eq!(shown(&p, &t), "c");
+    }
+
+    #[test]
+    fn guesses_of_a_fast_host_are_underlined_only_when_late() {
+        let t = term();
+        zle_prompt(&t);
+        let mut p = Predictor::new();
+        p.set_marked(false);
+        let now = Instant::now();
+        p.input(&t, b"l", now, T);
+        let first = |at: Instant| {
+            let mut f = Frame::default();
+            t.snapshot_into(&mut f);
+            p.overlay_at(&mut f, at);
+            let c = f.row(0)[2];
+            (c.ch, c.flags.contains(CellFlags::UNDERLINE))
+        };
+        assert_eq!(first(now), ('l', false));
+        assert_eq!(first(now + LATE), ('l', true));
+    }
+
+    #[test]
+    fn the_echo_delay_follows_the_link_but_not_a_hiccup() {
+        let ms = Duration::from_millis;
+        let mut p = Predictor::new();
+        for d in [400, 12, 14, 90, 11, 13, 15] {
+            p.sample_echo(ms(d));
+        }
+        assert_eq!(p.echo_delay(), Some(ms(14)), "the first one and a stall stand out");
+        for _ in 0..4 {
+            p.sample_echo(ms(120));
+        }
+        assert_eq!(p.echo_delay(), Some(ms(120)), "a slow network now");
     }
 
     fn type_each(p: &mut Predictor, t: &Terminal, keys: &[u8], now: Instant) {

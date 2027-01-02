@@ -218,7 +218,6 @@ pub struct PluginOffer {
     /// Where it belongs in the gallery.
     pub group: String,
     pub version: String,
-    pub installed: bool,
     /// Why it can't be installed on this host.
     pub incompatible: Option<String>,
     pub words: Vec<String>,
@@ -343,7 +342,9 @@ impl Setup {
         if let Some(why) = offline {
             return Err(super::first_line(why));
         }
+        // What's there already is in the list of the installed ones.
         let mut available = c.available;
+        available.retain(|a| a.installed.is_none());
         available.sort_by_key(|a| (goatty_plugin::showcase::group_rank(a.group.as_deref()), a.name.to_lowercase()));
         let offer = |a: Available| PluginOffer {
             group: group(&a),
@@ -353,7 +354,6 @@ impl Setup {
             summary: unmarked(&a.summary),
             publisher: a.publisher,
             version: a.version,
-            installed: a.installed.is_some(),
             incompatible: a.incompatible.as_deref().map(sentence),
         };
         Ok(available.into_iter().map(offer).collect())

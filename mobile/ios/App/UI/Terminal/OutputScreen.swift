@@ -136,6 +136,7 @@ struct OutputPage: View {
                 listing(from, to)
             }
         }
+        .full()
         .actions { actions(to) }
         .bottom(searching) {
             OutputSearch(

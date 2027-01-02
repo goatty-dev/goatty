@@ -108,8 +108,9 @@ extension View {
         modifier(Held(item: item) { open, last in AskCover(open: open) { if let last { content(last) } } })
     }
 
-    /// A sheet over what's there, as high as it needs to be. Its content can
-    /// `leave`: the sheet goes down, and then something happens.
+    /// A sheet over what's there, as high as it needs to be, or a dialog where a sheet
+    /// would hang in the middle of a large window. Its content can `leave`: it closes,
+    /// and then something happens.
     func bottom(_ open: Binding<Bool>, @ViewBuilder _ content: @escaping (_ leave: @escaping (@escaping () -> Void) -> Void) -> some View) -> some View {
         modifier(BottomSheet(open: open, sheet: content))
     }
@@ -147,12 +148,14 @@ private struct Held<T, M: ViewModifier>: ViewModifier {
 private struct AskCover<Dialog: View>: ViewModifier {
     @Binding var open: Bool
     @ViewBuilder let dialog: () -> Dialog
+    /// Nothing of it is left, and there's room for the next one.
+    var gone: () -> Void = {}
     @State private var there = false
     @State private var visible = false
 
     func body(content: Content) -> some View {
         content
-            .fullScreenCover(isPresented: $there) {
+            .fullScreenCover(isPresented: $there, onDismiss: gone) {
                 dialog().opacity(visible ? 1 : 0).scaleEffect(visible ? 1 : 0.96).presentationBackground(.clear)
                     .onAppear { withAnimation(.easeOut(duration: 0.16)) { visible = true } }
             }
@@ -174,29 +177,52 @@ private struct BottomSheet<Inside: View>: ViewModifier {
     @ViewBuilder let sheet: (@escaping (@escaping () -> Void) -> Void) -> Inside
     @State private var after: (() -> Void)?
     @State private var height: CGFloat = 200
+    /// Decided when it opens: a window that changes its size meanwhile doesn't swap it.
+    @State private var form: Form?
     @Environment(\.window) private var window
 
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: $open, onDismiss: {
-            let then = after
-            after = nil
-            then?()
-        }) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    sheet { then in
-                        after = then
-                        open = false
-                    }
+    private enum Form { case sheet, dialog }
+
+    private func opened(as it: Form) -> Binding<Bool> { Binding(get: { open && form == it }, set: { if !$0 { open = false } }) }
+
+    private func gone() {
+        let then = after
+        after = nil
+        then?()
+    }
+
+    private var inside: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                sheet { then in
+                    after = then
+                    open = false
                 }
-                .padding(.top, 26).padding(.bottom, 12).measure { height = $0.height }
             }
-            .scrollBounceBehavior(.basedOnSize)
+            .padding(.top, 26).padding(.bottom, 12).measure { height = $0.height }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var dialog: some View {
+        ZStack {
+            goatty.scrim.c.ignoresSafeArea().onTapGesture { open = false }.accessibilityHidden(true)
+            inside.frame(maxHeight: height).plate(goatty.dialog.c, Round.extraLarge).shadow(color: .black.opacity(0.3), radius: 24, y: 8)
+                .frame(maxWidth: 460).padding(24).environment(\.inGroup, false).environment(\.window, window).accessibilityAddTraits(.isModal)
+        }
+        .accessibilityAction(.escape) { open = false }
+    }
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: opened(as: .sheet), onDismiss: gone) {
+            inside
             // What doesn't fit scrolls, and the sheet can be pulled up for it.
             .presentationDetents(height > window.height * 0.75 ? [.fraction(0.75), .large] : [.height(max(120, height))])
             .presentationDragIndicator(.visible).presentationBackground(goatty.dialog.c).presentationCornerRadius(Round.extraLarge)
             .environment(\.inGroup, false).environment(\.window, window)
         }
+        .modifier(AskCover(open: opened(as: .dialog), dialog: { dialog }, gone: gone))
+        .onChange(of: open, initial: true) { form = !open ? nil : window.wide ? .dialog : .sheet }
     }
 }
 

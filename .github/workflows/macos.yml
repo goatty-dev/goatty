@@ -190,7 +190,7 @@ jobs:
       - name: Tests on a phone
         run: scripts/ios-shots.sh "iPhone 17" shots/phone
       - name: Tests on a tablet
-        run: scripts/ios-shots.sh "iPad Pro 13-inch (M5)" shots/tablet -only-testing:GoattyTests/DemoTests
+        run: scripts/ios-shots.sh "iPad Pro 13-inch (M5)" shots/tablet -only-testing:GoattyTests/DemoTests -only-testing:GoattyTouchTests/TabletTests
       - if: always()
         uses: actions/upload-artifact@v7
         with: { name: ios-screens, path: mobile/shots, if-no-files-found: ignore }

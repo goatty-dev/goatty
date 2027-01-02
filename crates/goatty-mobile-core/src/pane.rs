@@ -936,6 +936,9 @@ impl Pane {
         }
         let slow = self.conn.rtt().max(p.echo_delay());
         p.set_visible(setting.wanted(slow));
+        // One slow ping says little about typing, if its echoes were measured.
+        let marked = setting.marked(p.echo_delay().or(self.conn.rtt()));
+        p.set_marked(marked);
         // When v21 `InputAck` drives mismatch clearing, give the wall-clock
         // fallback generous headroom so 3G jitter never falsely triggers `glitch`.
         let base_timeout = slow.unwrap_or_default() * 3 + Duration::from_millis(400);

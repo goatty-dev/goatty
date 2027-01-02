@@ -57,7 +57,7 @@ struct HostsPage: View {
     }
 
     @ViewBuilder private func row(_ h: HostView) -> some View {
-        let item = Item(hosts.nameAbove(h.host, hosts.wayTo), hosts.wayTo(h.host), detailLines: 1, onLongClick: { onEdit(h) }, onClick: { onHost(h) })
+        let item = Item(hosts.nameAbove(h.host, hosts.wayTo), hosts.wayTo(h.host), titleLines: 1, detailLines: 1, onLongClick: { onEdit(h) }, onClick: { onHost(h) })
             .leading { HostTile(host: h) }
         if h.phase == .connected {
             item.controls {

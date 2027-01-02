@@ -538,7 +538,7 @@ impl SettingsWindow {
                 )))
                 .child(
                     row(ui, "Show typing before the host echoes it")
-                        .desc("Underlined until the host confirms it; Auto: above 30 ms round trip")
+                        .desc("Underlined on slow connections until the host confirms it; Auto: above 30 ms round trip")
                         .control(segmented(
                             "ssh-local-echo",
                             &[(LocalEcho::Auto, "Auto"), (LocalEcho::Always, "Always"), (LocalEcho::Never, "Never")],
