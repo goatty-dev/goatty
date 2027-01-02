@@ -79,6 +79,8 @@ struct PairCode: Equatable {
     let near: Bool
     /// The code pairs with these too.
     var others: [String] = []
+    /// The code has an address for the host's own network too.
+    var local = false
     /// It has its yes already: pairing starts by itself, once.
     var now = false
 }
@@ -89,9 +91,9 @@ extension AppState {
     func useCode(_ text: String, scanned: Bool = false, unknown: (@MainActor (String) -> Void)? = nil) {
         run({ [core] in try core.app.readCode(text: text) }, done: { found in
             switch found {
-            case .pair(let name, let address, let known, let replaces, let near, let others):
+            case .pair(let name, let address, let known, let replaces, let near, let others, let local):
                 self.code = PairCode(
-                    text: text, name: name, address: address, known: known, replaces: replaces, near: near, others: others, now: scanned && replaces == nil
+                    text: text, name: name, address: address, known: known, replaces: replaces, near: near, others: others, local: local, now: scanned && replaces == nil
                 )
             case .ssh(let host, let known):
                 if let known {
@@ -209,6 +211,7 @@ struct PairDialog: View {
         if isOff(failed) {
             let has = hasTailscale
             BodyText(has ? "Tailscale is off on this phone. Pairing goes on by itself once it's on." : "Tailscale isn't on this phone. Install it and sign in as on the computer.", goatty.warningTone.front)
+            if !found.local { BodyText("On the computer, choose Allow local network below the code and scan it again, and it works in the same Wi-Fi too.") }
             QuietButton(has ? "Open Tailscale" : "Get Tailscale", .externalLink, action: onTailscale)
         } else if let failed {
             BodyText(failed.words, goatty.dangerTone.front)

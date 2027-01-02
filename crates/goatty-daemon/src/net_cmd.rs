@@ -413,6 +413,9 @@ fn pair(
         crate::qr::print(token.as_deref().context("couldn't build a pairing code (enable LAN or Tailscale first)")?)?;
         println!();
     }
+    if token.is_some() && (!s.lan_listening || s.lan_addrs.is_empty()) {
+        println!("{}\n", st::rich("The code only works over Tailscale. With `--lan` it works in the same network too."));
+    }
     if let Some(tok) = token.as_deref().filter(|_| tty) {
         copy_to_clipboard(tok);
     }

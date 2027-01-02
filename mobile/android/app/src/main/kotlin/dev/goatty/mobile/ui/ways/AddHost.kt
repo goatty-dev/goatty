@@ -189,6 +189,7 @@ fun PairDialog(found: FoundCode.Pair, busy: Boolean = false, failed: Throwable? 
             off -> {
                 val has = LocalContext.current.hasTailscale()
                 Body(if (has) "Tailscale is off on this phone. Pairing goes on by itself once it's on." else "Tailscale isn't on this phone. Install it and sign in as on the computer.", goatty.warningTone.text.c)
+                if (!found.local) Body("On the computer, choose Allow local network below the code and scan it again, and it works in the same Wi-Fi too.")
                 QuietButton(if (has) "Open Tailscale" else "Get Tailscale", R.drawable.ic_external_link, onClick = onTailscale)
             }
             failed != null -> Body(failed.words(), goatty.dangerTone.text.c)

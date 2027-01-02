@@ -499,6 +499,10 @@ pub enum FoundCode {
         /// The code pairs with these too ([`crate::App::pair_with_codes`]).
         #[uniffi(default = [])]
         others: Vec<String>,
+        /// The code has an address for the host's own network, next to the
+        /// one in the tailnet or alone.
+        #[uniffi(default = false)]
+        local: bool,
     },
     /// How to reach a host over SSH: ready to save, after a look at it.
     Ssh {
@@ -530,6 +534,7 @@ pub(crate) fn read_code(text: &str, saved: &[Host]) -> Result<FoundCode, CoreErr
             replaces: same.filter(|_| !known).map(|(h, _)| h.label().to_string()),
             near: !t.has_tailnet(),
             others: codes[1..].iter().filter_map(|c| PairToken::decode(c).ok()).map(|t| t.display_name().to_string()).collect(),
+            local: t.has_lan(),
         });
     }
     if let Some(code) = SshCode::find(text) {
@@ -1067,6 +1072,30 @@ mod tests {
         let address = "box.tail1.ts.net (100.64.0.9)".to_string();
         assert_eq!(read("11"), (address.clone(), true, None));
         assert_eq!(read("22"), (address, false, Some("My box".into())));
+    }
+
+    #[test]
+    fn a_code_says_whether_it_works_without_tailscale() {
+        let read = |dns: &str, lan: &str| {
+            let port = |on: &str| if on.is_empty() { 0 } else { 7422 };
+            let t = PairToken {
+                version: if dns.is_empty() { 2 } else { 1 },
+                dns: dns.into(),
+                addr: if dns.is_empty() { String::new() } else { "100.64.0.9".into() },
+                addr6: String::new(),
+                name: "box".into(),
+                port: port(dns),
+                key: "11".repeat(32),
+                secret: "ab".repeat(16),
+                lan_addr: lan.into(),
+                lan_port: port(lan),
+            };
+            let FoundCode::Pair { near, local, .. } = read_code(&t.encode().unwrap(), &[]).unwrap() else { panic!() };
+            (near, local)
+        };
+        assert_eq!(read("box.tail1.ts.net", ""), (false, false));
+        assert_eq!(read("box.tail1.ts.net", "192.168.1.5"), (false, true));
+        assert_eq!(read("", "192.168.1.5"), (true, true));
     }
 
     #[test]
