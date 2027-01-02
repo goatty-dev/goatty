@@ -1271,8 +1271,8 @@ pub enum RoutePreference {
     SshTailscale,
 }
 
-/// Local echo prediction: draw what is typed (underlined) right away and
-/// check it against the host's echo, mosh-style.
+/// Local echo prediction: draw what is typed right away (underlined, if the
+/// host is slow) and check it against the host's echo, mosh-style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalEcho {
@@ -1288,6 +1288,20 @@ pub enum LocalEcho {
 impl LocalEcho {
     /// Round trips above this are slow enough to feel when typing.
     pub const AUTO_RTT: std::time::Duration = std::time::Duration::from_millis(30);
+
+    /// Echoes slower than this leave a guess standing long enough to tell it
+    /// from what the host wrote (mosh underlines from here on, too). Below
+    /// it an underline would only flicker behind every key.
+    pub const MARK_DELAY: std::time::Duration = std::time::Duration::from_millis(80);
+
+    /// Whether predictions are underlined for a host that echoes in this
+    /// time (`None`: not measured yet).
+    pub fn marked(self, echo: Option<std::time::Duration>) -> bool {
+        match self {
+            LocalEcho::Auto => echo.is_none_or(|d| d > Self::MARK_DELAY),
+            LocalEcho::Always | LocalEcho::Never => true,
+        }
+    }
 
     /// Whether to show predictions for a host that answers in this time
     /// (`None`: not measured yet).
@@ -1892,6 +1906,10 @@ mod tests {
         assert!(LocalEcho::Auto.wanted(ms(80)));
         assert!(LocalEcho::Always.wanted(None));
         assert!(!LocalEcho::Never.wanted(ms(500)));
+        // Seen, but not underlined: it would only flicker.
+        assert!(LocalEcho::Auto.wanted(ms(45)) && !LocalEcho::Auto.marked(ms(45)));
+        assert!(LocalEcho::Auto.marked(ms(120)));
+        assert!(LocalEcho::Always.marked(ms(1)), "to see that it works");
         let s: SshSettings = serde_json::from_str(r#"{"local_echo": "always"}"#).unwrap();
         assert_eq!(s.local_echo, LocalEcho::Always);
     }

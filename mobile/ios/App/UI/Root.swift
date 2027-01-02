@@ -77,8 +77,17 @@ private struct Screens: View {
         var beside = false
     }
 
-    /// Where a screen is now.
+    /// What a screen does now.
     private enum Role { case whole, list, page, covered, under }
+
+    /// Which part of the window is a screen's. It keeps it while it's covered, comes
+    /// and goes: a screen that got another width on its way would change its layout while it moves.
+    private enum Part { case all, list, page }
+
+    private func part(_ at: Int) -> Part {
+        guard window.kind == .expanded, let list = state.listOf(at) else { return .all }
+        return list == at ? .list : .page
+    }
 
     var body: some View {
         let stack = state.stack
@@ -86,11 +95,15 @@ private struct Screens: View {
         let rail = window.kind != .compact
         let list = window.kind == .expanded ? state.listAt : nil
         let last = stack.count - 1
+        // A phone's screens push each other away. In a large window a screen on its way
+        // through all of it would be a show of its own, and next to a list only the page changes.
+        let way: CGFloat = window.kind == .compact ? 80 : list == nil ? 40 : 0
         ZStack(alignment: .topLeading) {
             ForEach(PLACES.filter { seen.contains($0) || $0 == stack[0] }, id: \.self) { place in
                 let here = place == stack[0]
                 let role: Role = !here ? .covered : list == 0 ? .list : last == 0 ? .whole : last == 1 && pushed > 0 ? .under : .covered
-                show(place, role, rail: rail) {
+                // One place doesn't lie over another: they take turns where they are.
+                show(place, role, window.kind == .expanded && place != .home ? .list : .all, rail: rail, way: here ? way : 0) {
                     VStack(spacing: 0) {
                         Show(state: state, screen: place)
                         if !rail { Places(current: place, waiting: waits(state)) { state.goTo($0) } }
@@ -100,11 +113,12 @@ private struct Screens: View {
             }
             ForEach(entries(stack, list)) { e in
                 let role: Role = if e.at == list { .list } else if let list, e.at > list { e.at == last || e.beside ? .page : .covered } else if e.at == last { .whole } else if e.at == last - 1, pushed > 0 { .under } else { .covered }
-                show(e.screen, role, rail: rail) {
+                let side: Part = e.beside ? .page : part(e.at)
+                show(e.screen, role, side, rail: rail, way: way) {
                     // The first page beside a list has nowhere to go back to.
-                    Show(state: state, screen: e.screen).environment(\.beside, role == .page && e.at == (list ?? -2) + 1)
+                    Show(state: state, screen: e.screen).environment(\.beside, side == .page && (e.beside || state.listOf(e.at) == e.at - 1))
                 }
-                .zIndex(Double(e.at)).transition(list != nil ? .opacity : UIAccessibility.isReduceMotionEnabled ? .opacity : .move(edge: .trailing))
+                .zIndex(Double(e.at)).transition(coming(way))
             }
             if rail {
                 Rail(current: stack[0], waiting: waits(state)) { state.goTo($0) }.frame(width: RAIL)
@@ -124,6 +138,12 @@ private struct Screens: View {
         .onChange(of: window.kind == .expanded, initial: true) { state.pairs = window.kind == .expanded }
     }
 
+    private func coming(_ way: CGFloat) -> AnyTransition {
+        if UIAccessibility.isReduceMotionEnabled || way == 0 { return .opacity }
+        // A finger that has pushed it half away pushes it away.
+        return window.kind == .compact || pushed > 0 ? .move(edge: .trailing) : .offset(x: way).combined(with: .opacity)
+    }
+
     private func entries(_ stack: [Screen], _ list: Int?) -> [Entry] {
         var all = stack.indices.dropFirst().map { Entry(id: "\($0) \(stack[$0])", screen: stack[$0], at: $0) }
         // What's next to a list before something in it was picked.
@@ -139,16 +159,16 @@ private struct Screens: View {
         }
     }
 
-    private func show(_ screen: Screen, _ role: Role, rail: Bool, @ViewBuilder _ content: () -> some View) -> some View {
+    private func show(_ screen: Screen, _ role: Role, _ part: Part, rail: Bool, way: CGFloat, @ViewBuilder _ content: () -> some View) -> some View {
         let there = role != .covered && role != .under
         let on = role == .whole || role == .page
         let share = min(1, max(0, pushed / max(1, window.width)))
-        return content().frame(maxWidth: role == .list ? LIST : .infinity, maxHeight: .infinity)
+        return content().frame(maxWidth: part == .list ? LIST : .infinity, maxHeight: .infinity)
             // What appears in it while it glides in comes along.
             .geometryGroup()
-            .padding(.leading, (rail && !screen.alone ? RAIL : 0) + (role == .page ? LIST + 1 : 0))
+            .padding(.leading, (rail && !screen.alone ? RAIL : 0) + (part == .page ? LIST + 1 : 0))
             // The one on top follows the finger, the one below comes closer.
-            .offset(x: role == .whole ? pushed : role == .under ? -80 * (1 - share) : role == .covered ? -80 : 0)
+            .offset(x: role == .whole ? pushed : role == .under ? -way * (1 - share) : role == .covered ? -way : 0)
             .opacity(there ? 1 : role == .under ? 0.3 + 0.7 * share : 0)
             .shadow(color: .black.opacity(on && pushed > 0 ? 0.3 : 0), radius: 16)
             .allowsHitTesting(there).accessibilityElement(children: there ? .contain : .ignore).accessibilityHidden(!there).environment(\.onTop, there)

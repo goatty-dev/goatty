@@ -184,10 +184,11 @@ private struct GroupedRow<ID: Hashable>: Identifiable {
 }
 
 /// Rows of a `RowGroup` of which only those on screen exist: in a `LazyVStack(spacing: 2)`.
-@MainActor func group<T, K: Hashable, Row: View>(_ items: [T], key: (T) -> K, @ViewBuilder row: @escaping (T) -> Row) -> some View {
+/// `chosen`: the one the Return key takes.
+@MainActor func group<T, K: Hashable, Row: View>(_ items: [T], key: (T) -> K, chosen: Int? = nil, @ViewBuilder row: @escaping (T) -> Row) -> some View {
     let rows = items.indices.map { GroupedRow(id: key(items[$0]), at: $0) }
     return ForEach(rows) { r in
-        RowGroupPart(first: r.at == 0, last: r.at == items.count - 1) { row(items[r.at]) }
+        RowGroupPart(first: r.at == 0, last: r.at == items.count - 1, chosen: r.at == chosen) { row(items[r.at]) }
     }
 }
 

@@ -49,8 +49,10 @@ The fastest way to connect is a QR code — no IP addresses or SSH keys to type.
 
    ```bash
    goattyd net pair --qr          # over Tailscale (and local network if enabled)
-   goattyd net pair --lan --qr    # local Wi-Fi only, no Tailscale
+   goattyd net pair --lan --qr    # local Wi-Fi, no Tailscale needed
    ```
+
+   If the computer was shared over Tailscale only, its code needs Tailscale on the phone too. Choose **Allow local network** below the code (or add `--lan`), and the code works in the same Wi-Fi as well.
 
 2. **Scan it on your phone.**
 

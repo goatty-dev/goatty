@@ -1,5 +1,15 @@
 import XCTest
 
+/// Taps the demo's notice away. It also goes by itself after a while, maybe right now: a tap on the button would fail then.
+@MainActor private func dismissNotice(_ app: XCUIApplication) {
+    let button = app.buttons["Dismiss"].firstMatch
+    guard button.waitForExistence(timeout: 8) else { return }
+    sleep(1) // It slides in.
+    guard let at = try? button.snapshot().frame else { return }
+    app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: at.midX, dy: at.midY)).tap()
+    XCTAssertTrue(button.waitForNonExistence(timeout: 25), "the notice goes")
+}
+
 /// Real fingers on the real app, with the host that lives inside it.
 @MainActor
 final class TouchTests: XCTestCase {
@@ -17,8 +27,7 @@ final class TouchTests: XCTestCase {
         }
         XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 20), app.debugDescription)
         // The demo's agent asks for something, over the first lines.
-        let notice = app.buttons["Dismiss"].firstMatch
-        if notice.waitForExistence(timeout: 8) { notice.tap() }
+        dismissNotice(app)
     }
 
     override func tearDown() async throws {
@@ -98,6 +107,17 @@ final class TouchTests: XCTestCase {
         // The one that ran is still there, so the newest line counts.
         let left = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "guest@demo")).allElementsBoundByIndex.last?.label ?? ""
         XCTAssertFalse(left.contains("one two three f"), "what came from the history goes as well: \(left)")
+    }
+
+    /// The overview of the tabs has nothing to type into.
+    func testTheKeyboardGoesWithTheTerminal() {
+        openKeyboard()
+        app.typeText("ls")
+        // Not one of the buttons on the page below.
+        starting("Workspace Weather").tap()
+        XCTAssertTrue(app.staticTexts["Detached"].firstMatch.waitForExistence(timeout: 5))
+        gone(app.keyboards.firstMatch, "no keyboard over the tabs")
+        shoot("overview")
     }
 
     func testScrolling() {
@@ -219,5 +239,161 @@ final class TouchTests: XCTestCase {
         XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 5))
         sleep(1)
         shoot("landscape")
+    }
+}
+
+/// What's different where there's room: a tablet, upright and on its side.
+@MainActor
+final class TabletTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() async throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "only on a tablet")
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launch()
+        let demo = app.buttons["Look around first"]
+        for _ in 0..<20 where !line("$").exists {
+            if demo.exists { demo.tap() } else if starting("Weather").exists {
+                starting("Weather").tap()
+                if app.staticTexts["Detached"].firstMatch.waitForExistence(timeout: 5) { starting("Shell").tap() }
+            }
+            sleep(1)
+        }
+        XCTAssertTrue(line("This is a demo").waitForExistence(timeout: 20), app.debugDescription)
+        dismissNotice(app)
+    }
+
+    override func tearDown() async throws { XCUIDevice.shared.orientation = .portrait }
+
+    private func starting(_ text: String) -> XCUIElement { app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch }
+    private func line(_ text: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
+    private func key(_ name: String) -> XCUIElement { app.buttons[name].firstMatch }
+    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate { app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)) }
+
+    private func shoot(_ what: String) {
+        sleep(1)
+        guard let dir = ProcessInfo.processInfo.environment["SHOTS"] else { return }
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(filePath: dir).appending(path: "tablet-\(what).png"))
+    }
+
+    private func openKeyboard() {
+        if !app.keyboards.firstMatch.exists { at(0.6, 0.3).tap() }
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "a tap opens the keyboard")
+    }
+
+    /// The command field and what its buttons open, all with the keyboard where it is.
+    func testComposing() {
+        openKeyboard()
+        key("Compose").tap()
+        let send = key("Send")
+        XCTAssertTrue(send.waitForExistence(timeout: 5))
+        XCTAssertTrue(key("Compose").isSelected, "the key says that it's open")
+        let old = key("Sent before")
+        old.tap()
+        XCTAssertTrue(app.buttons["Nothing sent yet"].firstMatch.waitForExistence(timeout: 5))
+        shoot("history-empty")
+        at(0.5, 0.2).tap()
+        app.typeText("echo one")
+        send.tap()
+        XCTAssertTrue(line("$ echo one").waitForExistence(timeout: 5))
+        old.tap()
+        XCTAssertTrue(app.buttons["echo one"].firstMatch.waitForExistence(timeout: 5))
+        shoot("history")
+        app.buttons["echo one"].firstMatch.tap()
+        sleep(1)
+        let before = send.frame.midY
+        key("Hide the text").tap()
+        for _ in 0..<5 { XCTAssertEqual(send.frame.midY, before, accuracy: 60, "the field stays where it is") }
+        app.typeText(" two")
+        shoot("hidden")
+        key("Show the text").tap()
+        for _ in 0..<5 { XCTAssertEqual(send.frame.midY, before, accuracy: 60, "the field stays where it is") }
+        app.typeText(" three")
+        send.tap()
+        XCTAssertTrue(line("$ echo one two three").waitForExistence(timeout: 5), "nothing typed was lost")
+        key("Compose").tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+    }
+
+    func testMoreKeysAndSnippets() {
+        openKeyboard()
+        sleep(1)
+        let place = key("Ctrl").frame
+        key("More keys").tap()
+        shoot("more-keys")
+        XCTAssertEqual(key("Ctrl").frame.minY, place.minY, accuracy: 1, "more rows come above, the others stay")
+        key("Fewer keys").tap()
+        sleep(1)
+        key("Snippets").tap()
+        let search = app.textFields["Search snippets"].firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        if !app.keyboards.firstMatch.exists { search.tap() }
+        app.typeText("a")
+        shoot("snippets")
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        let field = search.frame
+        at(0.5, 0.55).press(forDuration: 0.05, thenDragTo: at(0.5, 0.45))
+        sleep(1)
+        XCTAssertTrue(app.keyboards.firstMatch.exists, "looking through the list leaves the keyboard")
+        XCTAssertEqual(search.frame.minY, field.minY, accuracy: 1)
+        key("Close the snippets").tap()
+    }
+
+    func testReadingOutput() {
+        openKeyboard()
+        app.typeText("help\n")
+        app.buttons["Terminal menu"].firstMatch.tap()
+        let read = starting("Read last output")
+        XCTAssertTrue(read.waitForExistence(timeout: 5))
+        shoot("menu")
+        read.tap()
+        XCTAssertTrue(key("Find").waitForExistence(timeout: 5))
+        key("Find").tap()
+        shoot("output")
+        // From one edge to the other, not a column in the middle.
+        // (The pages it covers have a "Back" and a "More" too.)
+        let title = app.staticTexts["Output"].firstMatch.frame
+        XCTAssertLessThan(title.minX, 150)
+        let more = app.buttons.matching(identifier: "More").allElementsBoundByIndex.map(\.frame)
+        XCTAssertTrue(more.contains { $0.maxX > app.frame.width - 40 }, "\(more)")
+    }
+
+    func testMovingBetweenPlaces() {
+        for side in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            XCUIDevice.shared.orientation = side
+            sleep(2)
+            let name = side == .portrait ? "upright" : "side"
+            openKeyboard()
+            // Not one of the buttons on the page below.
+            starting("Workspace Weather").tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "no keyboard over the tabs")
+            for _ in 0..<4 where !key("Hosts").isHittable {
+                at(0.001, 0.5).press(forDuration: 0.02, thenDragTo: at(0.9, 0.5))
+                sleep(1)
+            }
+            key("Home").tap()
+            sleep(2)
+            key("Hosts").tap()
+            shoot("hosts-\(name)")
+            key("Home").tap()
+            sleep(2)
+            key("Hosts").tap()
+            sleep(2)
+            key("SSH keys").tap()
+            sleep(2)
+            key("Add a host").tap()
+            sleep(2)
+            starting("Scan a code").tap()
+            shoot("scan-\(name)")
+            key("Settings").tap()
+            sleep(2)
+            key("Home").tap()
+            sleep(2)
+            starting("Weather").tap()
+            sleep(2)
+            starting("Shell").tap()
+            sleep(2)
+        }
     }
 }

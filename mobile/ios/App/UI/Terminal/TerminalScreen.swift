@@ -141,6 +141,7 @@ struct TerminalScreen: View {
                 if !(term.hardware && settings.hideBarWithKeyboard) {
                     KeyBar(
                         layout: core.keyLayout, program: roomy && !window.low ? pane.flatMap { core.app.programRow(program: $0.process) } : nil, modifiers: core.modifiers, settings: low(settings),
+                        on: term.composer ? ["composer"] : [],
                         onKey: { term.press($0, repeated: $1) },
                         onModifier: { m, down, cancelled in
                             if down { core.app.modifierDown(modifier: m) } else { core.app.modifierUp(modifier: m, cancelled: cancelled) }

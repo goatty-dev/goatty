@@ -53,6 +53,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
@@ -130,6 +131,8 @@ fun KeyBar(
     onModifier: (ModifierKey, Boolean, Boolean) -> Unit,
     keyboard: Boolean = false,
     startOpen: Boolean = false,
+    /** App actions that are on, until their key is pressed again. */
+    on: Set<String> = emptySet(),
 ) {
     var more by rememberSaveable { mutableStateOf(startOpen) }
     val hasMore = layout.more.any { it.keys.isNotEmpty() }
@@ -152,7 +155,7 @@ fun KeyBar(
         }.filter { it.isNotEmpty() }
         rows.forEachIndexed { i, keys ->
             Row(Modifier.fillMaxWidth().height(settings.keyHeight.dp)) {
-                Keys(keys, modifiers, settings, onKey, onModifier, Modifier.weight(1f))
+                Keys(keys, modifiers, on, settings, onKey, onModifier, Modifier.weight(1f))
                 if (hasMore && i == rows.lastIndex) {
                     Box(
                         Modifier.width(34.dp).fillMaxHeight().clickable(role = Role.Button) { more = !more },
@@ -168,6 +171,7 @@ fun KeyBar(
 private fun Keys(
     keys: List<BarKey>,
     modifiers: ModifierStates,
+    on: Set<String>,
     settings: Settings,
     onKey: (KeyAction, Boolean) -> Unit,
     onModifier: (ModifierKey, Boolean, Boolean) -> Unit,
@@ -186,7 +190,7 @@ private fun Keys(
                     null -> ModifierState.OFF
                 }
                 val place = (if (fits) Modifier.weight(key.width().value) else Modifier.width(key.width())).fillMaxHeight().padding(horizontal = 2.dp, vertical = 2.dp)
-                if (key.action == KeyAction.Arrows) Stick(settings, onKey, place) else Key(key, held, settings, onKey, onModifier, place)
+                if (key.action == KeyAction.Arrows) Stick(settings, onKey, place) else Key(key, held, (key.action as? KeyAction.App)?.action in on, settings, onKey, onModifier, place)
             }
         }
     }
@@ -202,6 +206,7 @@ private fun rememberHaptics(on: Boolean): (Int) -> Unit {
 private fun Key(
     key: BarKey,
     held: ModifierState,
+    on: Boolean,
     settings: Settings,
     onKey: (KeyAction, Boolean) -> Unit,
     onModifier: (ModifierKey, Boolean, Boolean) -> Unit,
@@ -224,7 +229,7 @@ private fun Key(
             .background(
                 when {
                     held == ModifierState.LOCKED -> goatty.accent.c
-                    held == ModifierState.ONCE -> goatty.accentSoft.c
+                    held == ModifierState.ONCE || on -> goatty.accentSoft.c
                     pressed -> goatty.controlHover.c
                     else -> goatty.control.c
                 },
@@ -234,6 +239,7 @@ private fun Key(
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = key.spoken()
+                if (on) selected = true
                 if (m != null) stateDescription = when (held) {
                     ModifierState.OFF -> "Off"
                     ModifierState.ONCE -> "For the next key"
@@ -326,7 +332,7 @@ private fun Key(
             },
         contentAlignment = Alignment.Center,
     ) {
-        val color = if (held == ModifierState.LOCKED) goatty.onAccent.c else goatty.text.c
+        val color = if (held == ModifierState.LOCKED) goatty.onAccent.c else if (on) goatty.accentText.c else goatty.text.c
         val icon = key.icon()
         if (icon != null) Glyph(icon, null, 19.dp, color) else Text(key.label, color = color, maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge)
         if (key.variants.isNotEmpty()) {

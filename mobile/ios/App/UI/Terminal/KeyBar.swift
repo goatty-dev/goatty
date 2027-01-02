@@ -62,6 +62,8 @@ struct KeyBar: View {
     let program: ProgramRow?
     let modifiers: ModifierStates
     let settings: Settings
+    /// App actions that are on, until their key is pressed again.
+    let on: Set<String>
     /// The action, and whether it repeats itself.
     let onKey: (KeyAction, Bool) -> Void
     /// Down or up, and whether that was no press after all.
@@ -93,34 +95,39 @@ struct KeyBar: View {
     }
 
     init(
-        layout: KeyLayout, program: ProgramRow?, modifiers: ModifierStates, settings: Settings,
+        layout: KeyLayout, program: ProgramRow?, modifiers: ModifierStates, settings: Settings, on: Set<String> = [],
         onKey: @escaping (KeyAction, Bool) -> Void, onModifier: @escaping (Modifier, Bool, Bool) -> Void, startOpen: Bool = false
     ) {
         self.layout = layout
         self.program = program
         self.modifiers = modifiers
         self.settings = settings
+        self.on = on
         self.onKey = onKey
         self.onModifier = onModifier
         _more = State(initialValue: startOpen)
     }
 
-    private var rows: [[BarKey]] {
-        var all: [[BarKey]] = []
-        if let program { all.append(program.keys) }
-        if more { all += layout.more.map(\.keys) }
-        all += layout.rows.map(\.keys)
-        return all.filter { !$0.isEmpty }
+    /// A row stays the same one when others come above it, or it would glide up to become one of them.
+    private struct Row: Identifiable {
+        let id: String
+        let keys: [BarKey]
+    }
+
+    private var rows: [Row] {
+        func rows(_ of: String, _ all: [[BarKey]]) -> [Row] { all.indices.map { Row(id: "\(of) \($0)", keys: all[$0]) } }
+        let all = rows("program", program.map { [$0.keys] } ?? []) + rows("more", more ? layout.more.map(\.keys) : []) + rows("always", layout.rows.map(\.keys))
+        return all.filter { !$0.keys.isEmpty }
     }
 
     var body: some View {
         let hasMore = layout.more.contains { !$0.keys.isEmpty }
         let rows = rows
         VStack(spacing: 0) {
-            ForEach(rows.indices, id: \.self) { i in
+            ForEach(rows) { row in
                 HStack(spacing: 0) {
-                    keys(rows[i], hasMore)
-                    if hasMore, i == rows.count - 1 {
+                    keys(row.keys, hasMore)
+                    if hasMore, row.id == rows.last?.id {
                         Button {
                             variants = nil
                             withAnimation(.easeOut(duration: 0.15)) { more.toggle() }
@@ -130,7 +137,7 @@ struct KeyBar: View {
                         .buttonStyle(.plain).accessibilityLabel(more ? "Fewer keys" : "More keys")
                     }
                 }
-                .frame(height: CGFloat(settings.keyHeight))
+                .frame(height: CGFloat(settings.keyHeight)).transition(.opacity)
             }
         }
         .padding(.vertical, 3).background(goatty.sidebar.c)
@@ -158,7 +165,7 @@ struct KeyBar: View {
                         let width = fits ? key.width / all * g.size.width : key.width
                         Group {
                             if key.action == .arrows { Stick(settings: settings, calls: calls) } else {
-                                Key(key: key, held: held(key), settings: settings, window: window.width, calls: calls, variants: $variants) { up in
+                                Key(key: key, held: held(key), on: isOn(key), settings: settings, window: window.width, calls: calls, variants: $variants) { up in
                                     variants = nil
                                     if hasMore || !up { withAnimation(.easeOut(duration: 0.15)) { more = up } }
                                 }
@@ -171,6 +178,8 @@ struct KeyBar: View {
             .scrollDisabled(fits)
         }
     }
+
+    private func isOn(_ key: BarKey) -> Bool { if case .app(let action) = key.action { on.contains(action) } else { false } }
 
     private func held(_ key: BarKey) -> ModifierState {
         guard case .modifier(let m) = key.action else { return .off }
@@ -264,6 +273,7 @@ private let LONG = 0.4
 private struct Key: View {
     let key: BarKey
     let held: ModifierState
+    let on: Bool
     let settings: Settings
     let window: CGFloat
     let calls: BarCalls
@@ -288,8 +298,8 @@ private struct Key: View {
     private var modifier: Modifier? { if case .modifier(let m) = key.action { m } else { nil } }
 
     var body: some View {
-        let color = held == .locked ? goatty.onAccent.c : goatty.text.c
-        let back = held == .locked ? goatty.accent.c : held == .once ? goatty.accentSoft.c : pressed ? goatty.controlHover.c : goatty.control.c
+        let color = held == .locked ? goatty.onAccent.c : on ? goatty.accentText.c : goatty.text.c
+        let back = held == .locked ? goatty.accent.c : held == .once || on ? goatty.accentSoft.c : pressed ? goatty.controlHover.c : goatty.control.c
         ZStack {
             RoundedRectangle(cornerRadius: Round.small, style: .continuous).fill(back)
             if held == .once { RoundedRectangle(cornerRadius: Round.small, style: .continuous).strokeBorder(goatty.accent.c, lineWidth: 1) }
@@ -301,7 +311,7 @@ private struct Key: View {
         .overlay { Fingers(down: down, move: move, up: up, cancel: cancel) }
         .background { GeometryReader { g in Color.clear.onAppear { at = g.frame(in: .global) }.onChange(of: g.frame(in: .global)) { at = g.frame(in: .global) } } }
         .hoverEffect(.highlight)
-        .accessibilityElement(children: .ignore).accessibilityLabel(key.spoken()).accessibilityAddTraits(.isButton)
+        .accessibilityElement(children: .ignore).accessibilityLabel(key.spoken()).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
         .accessibilityValue(modifier == nil ? "" : held == .off ? "Off" : held == .once ? "For the next key" : "Locked")
         .accessibilityAction {
             if let modifier {

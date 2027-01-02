@@ -405,7 +405,9 @@ private let hostSettings: [Setting<Settings>] = [
     ToggleSetting<Settings>("Show each computer once", "Uses whichever of its connections works", words: "merge duplicate connection fallback tailscale ssh", at: \.mergeWays),
 ]
 
-private let dataPage: [SettingsSection<Settings>] = [SettingsSection("Data", dataSettings), SettingsSection("Hosts", hostSettings)]
+private let hostListPage: [SettingsSection<Settings>] = [SettingsSection("Hosts", hostSettings)]
+
+private let dataPage: [SettingsSection<Settings>] = [SettingsSection("Data", dataSettings)]
 
 // ---- security ----
 
@@ -516,7 +518,7 @@ private let troubleshootingPage: [SettingsSection<Settings>] = [
 // ---- pages and places ----
 
 enum SettingsPage: String, CaseIterable, Hashable {
-    case appearance, keyboard, keyBar, touch, clipboard, tabs, notifications, data, security, troubleshooting
+    case appearance, keyboard, keyBar, touch, clipboard, tabs, notifications, hostList, data, security, troubleshooting
 
     var title: String {
         switch self {
@@ -527,6 +529,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .clipboard: "Copy and paste"
         case .tabs: "Tabs and panes"
         case .notifications: "Notifications"
+        case .hostList: "Host list"
         case .data: "Data"
         case .security: "Security and privacy"
         case .troubleshooting: "Troubleshooting"
@@ -542,6 +545,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .clipboard: .clipboardPaste
         case .tabs: .columns2
         case .notifications: .bell
+        case .hostList: .server
         case .data: .activity
         case .security: .shield
         case .troubleshooting: .stethoscope
@@ -557,6 +561,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .clipboard: "Selecting, safe pasting"
         case .tabs: "Tab bar, terminal size, start"
         case .notifications: "Agents and programs"
+        case .hostList: "Computers with several connections"
         case .data: "Cellular and metered networks"
         case .security: "App lock, app switcher"
         case .troubleshooting: "Shell check, problems"
@@ -572,6 +577,7 @@ enum SettingsPage: String, CaseIterable, Hashable {
         case .clipboard: clipboardPage
         case .tabs: tabsPage
         case .notifications: notificationsPage
+        case .hostList: hostListPage
         case .data: dataPage
         case .security: securityPage
         case .troubleshooting: troubleshootingPage
@@ -637,6 +643,7 @@ private let commandPlaces: [SettingPlace] = [
 private let connectionPlaces: [SettingPlace] = [
     SettingPlace("Sync", .arrowLeftRight, "One shell setup for all hosts", .sync, words: "shared config same settings share trust devices conflicts other computers machines everywhere"),
     SettingPlace("SSH keys", .keyRound, "Sign in without passwords", .keys, words: "login identity"),
+    SettingsPage.hostList.place,
     SettingsPage.data.place,
 ]
 

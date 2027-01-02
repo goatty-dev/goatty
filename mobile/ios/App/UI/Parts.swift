@@ -81,6 +81,7 @@ struct Page<Content: View>: View {
     private var actions: AnyView?
     private var bottom: AnyView?
     private var top: AnyView?
+    private var broad = false
 
     init(_ title: String, onBack: (() -> Void)? = nil, big: Bool = false, scroll: Bool = true, @ViewBuilder content: () -> Content) {
         self.title = title
@@ -107,6 +108,9 @@ struct Page<Content: View>: View {
     /// Stays in place above what scrolls.
     func top(_ on: Bool = true, @ViewBuilder _ v: () -> some View) -> Page { with { $0.top = on ? AnyView(v()) : nil } }
 
+    /// It gets as wide as the window: for what has long lines, not for rows and texts.
+    func full() -> Page { with { $0.broad = true } }
+
     private var back: (() -> Void)? { beside ? nil : onBack }
 
     private var head: some View {
@@ -131,7 +135,7 @@ struct Page<Content: View>: View {
         VStack(spacing: 0) {
             if !away {
                 // The title stands over what it's the title of.
-                head.frame(maxWidth: PAGE)
+                head.frame(maxWidth: broad ? .infinity : PAGE)
                 if let top { top.frame(maxWidth: PAGE - EDGE * 2).padding(.init(top: 4, leading: EDGE, bottom: 8, trailing: EDGE)) }
             }
             HStack(spacing: 0) {
@@ -141,7 +145,7 @@ struct Page<Content: View>: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: scroll ? nil : .infinity, alignment: .topLeading)
                 .padding(.horizontal, EDGE)
-                let wide = window.low && bottom == nil ? 900 : PAGE
+                let wide: CGFloat = broad ? .infinity : window.low && bottom == nil ? 900 : PAGE
                 if scroll {
                     ScrollView {
                         VStack(spacing: 0) {
@@ -206,10 +210,14 @@ struct RowGroup<Content: View>: View {
 struct RowGroupPart<Content: View>: View {
     let first: Bool
     let last: Bool
+    /// It has a line around it.
+    var chosen = false
     @ViewBuilder let content: Content
     var body: some View {
+        let shape = UnevenRoundedRectangle(topLeadingRadius: first ? 18 : 4, bottomLeadingRadius: last ? 18 : 4, bottomTrailingRadius: last ? 18 : 4, topTrailingRadius: first ? 18 : 4, style: .continuous)
         content.frame(maxWidth: .infinity)
-            .clipShape(UnevenRoundedRectangle(topLeadingRadius: first ? 18 : 4, bottomLeadingRadius: last ? 18 : 4, bottomTrailingRadius: last ? 18 : 4, topTrailingRadius: first ? 18 : 4, style: .continuous))
+            .clipShape(shape)
+            .overlay { if chosen { shape.strokeBorder(goatty.accent.c, lineWidth: 1.5).allowsHitTesting(false) } }
             .environment(\.inGroup, true)
     }
 }
@@ -306,6 +314,7 @@ struct Item: View {
     private let icon: Icon?
     private let iconTint: Color?
     private let titleColor: Color?
+    private let titleLines: Int
     private let detailLines: Int
     private let on: Bool
     private let onLongClick: (() -> Void)?
@@ -316,12 +325,13 @@ struct Item: View {
     private var controls: AnyView?
 
     /// `on`: the one in use, of several. `detailLines` 1 leaves out the middle.
-    init(_ title: String, _ detail: String? = nil, icon: Icon? = nil, iconTint: Color? = nil, titleColor: Color? = nil, detailLines: Int = 3, on: Bool = false, onLongClick: (() -> Void)? = nil, onClick: (() -> Void)? = nil) {
+    init(_ title: String, _ detail: String? = nil, icon: Icon? = nil, iconTint: Color? = nil, titleColor: Color? = nil, titleLines: Int = 3, detailLines: Int = 3, on: Bool = false, onLongClick: (() -> Void)? = nil, onClick: (() -> Void)? = nil) {
         self.title = title
         self.detail = detail
         self.icon = icon
         self.iconTint = iconTint
         self.titleColor = titleColor
+        self.titleLines = titleLines
         self.detailLines = detailLines
         self.on = on
         self.onLongClick = onLongClick
@@ -349,7 +359,7 @@ struct Item: View {
             HStack(spacing: 16) {
                 if let leading { leading } else if let icon { Glyph(icon, tint: iconTint) }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).style(.bodyLarge, titleColor ?? goatty.text.c).lineLimit(3)
+                    Text(title).style(.bodyLarge, titleColor ?? goatty.text.c).lineLimit(titleLines)
                     if let below { below } else if let detail, !detail.isEmpty {
                         Text(detail).style(.bodyMedium, goatty.muted.c).lineLimit(detailLines).truncationMode(detailLines == 1 ? .middle : .tail)
                     }

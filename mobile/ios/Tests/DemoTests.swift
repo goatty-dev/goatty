@@ -85,7 +85,8 @@ final class DemoTests: XCTestCase {
         try await until("the focus") { term.view?.isFirstResponder == true }
         let typedInto = term.view
         state.toWorkspace()
-        try await until("no keyboard over the tabs") { typedInto?.isFirstResponder != true }
+        // At once, not when the terminal is gone at last.
+        XCTAssertNotEqual(typedInto?.isFirstResponder, true, "no keyboard over the tabs")
         try await shoot("07-tabs")
         state.go(.terminal)
         state.act(.split(side: .down))

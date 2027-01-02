@@ -110,25 +110,23 @@ struct SnippetPicker: View {
                     Color.clear.frame(height: 0).id("top")
                     if shown.isEmpty { EmptyNote(.search, "Nothing found") }
                     if !query.stripped.isEmpty {
-                        group(shown, key: { $0.key }) { s in
-                            PickedRow(s: s, chosen: shown.firstIndex(of: s) == chosen, does: does)
-                        }
+                        group(shown, key: { $0.key }, chosen: chosen) { s in PickedRow(s: s, does: does) }
                     } else {
                         if !last.isEmpty {
                             SectionTitle("Used last").padding(.bottom, 6)
-                            group(last, key: { "recent " + $0.key }) { s in PickedRow(s: s, chosen: false, does: does) }
+                            group(last, key: { "recent " + $0.key }) { s in PickedRow(s: s, does: does) }
                         }
                         ForEach(bySource(rest)) { b in
                             SectionTitle(b.id ?? "Yours").padding(.bottom, 6)
-                            group(b.items, key: { $0.key }) { s in PickedRow(s: s, chosen: false, does: does) }
+                            group(b.items, key: { $0.key }) { s in PickedRow(s: s, does: does) }
                         }
                     }
                     if setup?.state == .ready { more }
                 }
                 .padding(.horizontal, 12).padding(.bottom, 12)
             }
-            // Whoever looks through the list needs the room more than the keys.
-            .scrollDismissesKeyboard(.immediately)
+            // Who looks through the list may go on typing. Pulled down, the keyboard goes along with the finger.
+            .scrollDismissesKeyboard(.interactively)
             .onChange(of: query) { proxy.scrollTo("top", anchor: .top) }
             .onChange(of: topic) { proxy.scrollTo("top", anchor: .top) }
         }
@@ -147,7 +145,6 @@ struct SnippetPicker: View {
 
 private struct PickedRow: View {
     let s: SnippetRow
-    let chosen: Bool
     let does: SnippetActions
     @State private var menu = false
 
@@ -159,9 +156,6 @@ private struct PickedRow: View {
                     MenuItem(s.source == nil ? "Change it" : "Make your own version", .pencil) { does.edit(s) }
                     MenuItem("Put on the key bar", .command) { does.pin(s) }
                 }
-        }
-        .overlay {
-            if chosen { RoundedRectangle(cornerRadius: 6).strokeBorder(goatty.accent.c, lineWidth: 1.5).allowsHitTesting(false) }
         }
     }
 }

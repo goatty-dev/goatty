@@ -241,6 +241,7 @@ fun TerminalScreen(state: AppState) {
                         core.reread(Topic.MODIFIERS)
                     },
                     keyboard = term.keyboardShown,
+                    on = if (term.composer) setOf("composer") else emptySet(),
                 )
             }
         }

@@ -30,7 +30,14 @@ xcrun simctl uninstall "$id" dev.goatty.mobile 2> /dev/null || true
         sleep 0.05
     done
 ) &
-trap "kill $! 2> /dev/null || true" EXIT
+shots=$!
+# Why the app ended, if it crashed: next to the pictures.
+began=$(mktemp)
+finish() {
+    kill "$shots" 2> /dev/null || true
+    find ~/Library/Logs/DiagnosticReports -name "*.ips" -newer "$began" -exec cp {} "$out/" \; 2> /dev/null || true
+}
+trap finish EXIT
 # A test that hangs must not hang everything.
 TEST_RUNNER_SHOTS=$out perl -e 'alarm shift; exec @ARGV' "${LIMIT:-1500}" xcodebuild test-without-building -project ios/Goatty.xcodeproj -scheme Goatty \
     -destination "id=$id" -derivedDataPath ios/build/derived "$@"
